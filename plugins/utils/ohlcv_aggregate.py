@@ -52,7 +52,23 @@ def aggregation_window(
         raise ValueError("bucket_ms and lookback_days must be positive")
 
     def utc(value: datetime) -> datetime:
-        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+        # Coerce pendulum.DateTime (from Airflow context) to stdlib UTC datetime;
+        # in Pendulum 3, DateTime.astimezone(timezone.utc) - timedelta strips tzinfo.
+        aware = (
+            value.replace(tzinfo=timezone.utc)
+            if value.tzinfo is None
+            else value.astimezone(timezone.utc)
+        )
+        return datetime(
+            aware.year,
+            aware.month,
+            aware.day,
+            aware.hour,
+            aware.minute,
+            aware.second,
+            aware.microsecond,
+            tzinfo=timezone.utc,
+        )
 
     run_type = getattr(context.get("dag_run"), "run_type", "scheduled")
     reference = utc(context["logical_date"] if run_type == "manual" else context["data_interval_end"])
