@@ -4,6 +4,12 @@ from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
+from plugins.utils.ohlcv_sync import (
+    normalize_ohlcv_page as _normalize_ohlcv_page,
+    upsert_checkpoint as _upsert_checkpoint,
+    upsert_ohlcv_page as _upsert_ohlcv_page,
+)
+
 
 UTC = timezone.utc
 TIMEFRAME_MS = 3 * 60 * 1000
@@ -279,29 +285,16 @@ def normalize_ohlcv_page(
     timeframe_ms: int,
     closed_before_ms: int,
 ) -> List[Dict[str, Any]]:
-    unique: Dict[int, Dict[str, Any]] = {}
-    start_ms = int(job.requested_from.timestamp() * 1000)
-    end_ms = int(job.requested_to.timestamp() * 1000)
-    for row in rows:
-        if len(row) < 6:
-            raise ValueError("CCXT OHLCV row must contain timestamp and OHLCV values")
-        timestamp_ms = int(row[0])
-        if timestamp_ms < start_ms or timestamp_ms >= end_ms:
-            continue
-        if timestamp_ms + timeframe_ms > closed_before_ms:
-            continue
-        unique[timestamp_ms] = {
-            "symbol": job.symbol,
-            "exchange": job.exchange,
-            "timestamp": timestamp_ms,
-            "open": row[1],
-            "high": row[2],
-            "low": row[3],
-            "close": row[4],
-            "volume": row[5],
-            "datetime": datetime.fromtimestamp(timestamp_ms / 1000, tz=UTC),
-        }
-    return [unique[key] for key in sorted(unique)]
+    """Adapt the legacy CMC job API to the shared OHLCV normalizer."""
+    return _normalize_ohlcv_page(
+        rows,
+        symbol=job.symbol,
+        exchange=job.exchange,
+        since_ms=int(job.requested_from.timestamp() * 1000),
+        until_ms=int(job.requested_to.timestamp() * 1000),
+        timeframe_ms=timeframe_ms,
+        closed_before_ms=closed_before_ms,
+    )
 
 
 def next_page_since(
@@ -325,45 +318,7 @@ def upsert_ohlcv_page(
     rows: Sequence[Mapping[str, Any]],
     commit: bool = True,
 ) -> int:
-    if not rows:
-        return 0
-    from psycopg2.extras import execute_values
-
-    values = [
-        (
-            row["symbol"],
-            row["exchange"],
-            row["timestamp"],
-            row["open"],
-            row["high"],
-            row["low"],
-            row["close"],
-            row["volume"],
-            row["datetime"],
-        )
-        for row in rows
-    ]
-    with conn.cursor() as cursor:
-        execute_values(
-            cursor,
-            f"""
-            INSERT INTO {table} (
-                symbol, exchange, timestamp, open, high, low, close, volume, datetime
-            ) VALUES %s
-            ON CONFLICT (symbol, exchange, timestamp) DO UPDATE SET
-                open = EXCLUDED.open,
-                high = EXCLUDED.high,
-                low = EXCLUDED.low,
-                close = EXCLUDED.close,
-                volume = EXCLUDED.volume,
-                datetime = EXCLUDED.datetime
-            """,
-            values,
-            page_size=1000,
-        )
-    if commit:
-        conn.commit()
-    return len(values)
+    return _upsert_ohlcv_page(conn, table=table, rows=rows, commit=commit)
 
 
 def upsert_checkpoint(
@@ -374,23 +329,15 @@ def upsert_checkpoint(
     last_ts_ms: int,
     commit: bool = True,
 ) -> None:
-    with conn.cursor() as cursor:
-        cursor.execute(
-            f"""
-            INSERT INTO {table} AS checkpoint (
-                symbol, exchange, timeframe, last_ts_ms, updated_at
-            ) VALUES (%s, %s, '3m', %s, now())
-            ON CONFLICT (symbol, exchange, timeframe) DO UPDATE SET
-                last_ts_ms = GREATEST(
-                    COALESCE(checkpoint.last_ts_ms, EXCLUDED.last_ts_ms),
-                    EXCLUDED.last_ts_ms
-                ),
-                updated_at = now()
-            """,
-            (job.symbol, job.exchange, last_ts_ms),
-        )
-    if commit:
-        conn.commit()
+    _upsert_checkpoint(
+        conn,
+        table=table,
+        symbol=job.symbol,
+        exchange=job.exchange,
+        timeframe="3m",
+        last_ts_ms=last_ts_ms,
+        commit=commit,
+    )
 
 
 def update_target_backfill_status(

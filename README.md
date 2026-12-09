@@ -21,12 +21,13 @@ This repo contains Airflow DAGs to collect and sync crypto, global stock, and Vi
 | DAG ID | Purpose | Schedule (cron) |
 | --- | --- | --- |
 | `sync_crypto_ohlcv_3m_dag` | Sync 3m OHLCV from CCXT to Postgres (incremental + checkpoint) | `*/3 * * * *` |
-| `aggregate_crypto_ohlcv_15m_dag` | Aggregate 3m OHLCV -> 15m | `1/15 * * * *` |
-| `aggregate_crypto_ohlcv_1h_dag` | Aggregate 3m OHLCV -> 1h | `1 * * * *` |
-| `aggregate_crypto_ohlcv_4h_dag` | Aggregate 3m OHLCV -> 4h | `1 0-23/4 * * *` |
-| `aggregate_crypto_ohlcv_8h_dag` | Aggregate 3m OHLCV -> 8h | `1 0-23/8 * * *` |
-| `aggregate_crypto_ohlcv_1d_dag` | Aggregate 3m OHLCV -> 1d | `1 0 * * *` |
-| `aggregate_crypto_ohlcv_7d_dag` | Aggregate 3m OHLCV -> 7d | `1 0 * * 0` |
+| `aggregate_crypto_ohlcv_15m_dag` | Aggregate 3m OHLCV -> 15m | `5/15 * * * *` |
+| `aggregate_crypto_ohlcv_1h_dag` | Aggregate 3m OHLCV -> 1h | `6 * * * *` |
+| `aggregate_crypto_ohlcv_2h_dag` | Aggregate 3m OHLCV -> 2h | `7 0-23/2 * * *` |
+| `aggregate_crypto_ohlcv_4h_dag` | Aggregate 3m OHLCV -> 4h | `8 0-23/4 * * *` |
+| `aggregate_crypto_ohlcv_8h_dag` | Aggregate 3m OHLCV -> 8h | `9 0-23/8 * * *` |
+| `aggregate_crypto_ohlcv_1d_dag` | Aggregate 3m OHLCV -> 1d | `10 0 * * *` |
+| `aggregate_crypto_ohlcv_7d_dag` | Aggregate 3m OHLCV -> 7d | `30 0 * * 4` |
 | `sync_cmc_global_metrics_dag` | Sync CoinMarketCap global metrics | `0 5 * * *` |
 
 ### Global stocks
@@ -86,3 +87,4 @@ Set these variables as needed for the DAGs you run:
 ## Notes
 - OHLCV aggregation DAGs read their schedules from the corresponding YAML files.
 - `daily_sentiment_evaluations_dag` triggers `daily_sentiment_aggregation_dag` after it completes.
+- CCXT OHLCV missing-data alerts: see [deployment and operating notes](dags/crypto_dags/CCXT_DATA_ALERTS.md).

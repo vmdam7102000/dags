@@ -33,6 +33,11 @@ from plugins.utils.cmc_top30_backfill import (
 )
 from plugins.utils.config_loader import load_yaml_config
 from plugins.utils.ohlcv_aggregate import aggregate_ohlcv_window
+from plugins.utils.ohlcv_sync import (
+    gateio_retry_since_ms,
+    is_gateio_lookback_error,
+    iter_ohlcv_pages,
+)
 
 
 ROOT_CONFIG = load_yaml_config("crypto_configs/cmc_top30_universe.yml")
@@ -44,12 +49,15 @@ TIMEFRAME = str(API_CFG.get("timeframe", "3m"))
 TIMEFRAME_MS = 3 * 60 * 1000
 BATCH_LIMIT = int(API_CFG.get("limit", 1000))
 SLEEP_FLOOR = float(API_CFG.get("rate_limit_floor", 0.2))
+GATEIO_MAX_POINTS = int(API_CFG.get("gateio_max_points", 10000))
 POOL_NAME = str(API_CFG.get("pool_name", "ccxt_ohlcv_pool"))
 TASK_CONCURRENCY = int(API_CFG.get("task_concurrency", 3))
 QUOTE = "USDT"
 
 if TIMEFRAME != "3m":
-    raise ValueError("CMC Top 30 Phase 1 backfill only supports the 3m timeframe")
+    raise ValueError(
+        "CMC Top 50 (legacy cmc_top30 contract) backfill only supports the 3m timeframe"
+    )
 
 
 class OhlcvUnavailableError(RuntimeError):
@@ -118,6 +126,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
             "actual_to": _max_datetime(job.existing_last_at, runtime_last_at),
             "new_from": None,
             "new_to": None,
+            "closed_boundary_ms": end_ms,
         }
 
     exchange_class = getattr(ccxt, job.exchange, None)
@@ -129,7 +138,78 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
     total_rows = 0
     new_first_at: Optional[datetime] = None
     new_last_at: Optional[datetime] = None
-    since_ms = requested_start_ms
+
+    def _commit_rows(normalized: List[Dict[str, Any]]) -> None:
+        nonlocal total_rows, new_first_at, new_last_at
+        if not normalized:
+            return
+        page_first_at = normalized[0]["datetime"]
+        page_last_at = normalized[-1]["datetime"]
+        new_first_at = _min_datetime(new_first_at, page_first_at)
+        new_last_at = _max_datetime(new_last_at, page_last_at)
+        total_rows += upsert_ohlcv_page(
+            conn,
+            table=DB_CFG["ohlcv_table"],
+            rows=normalized,
+            commit=False,
+        )
+        upsert_checkpoint(
+            conn,
+            table=DB_CFG["checkpoint_table"],
+            job=job,
+            last_ts_ms=int(normalized[-1]["timestamp"]),
+            commit=False,
+        )
+        update_target_backfill_status(
+            conn,
+            table=DB_CFG["symbol_target_table"],
+            job=job,
+            status="running",
+            actual_from=page_first_at,
+            actual_to=page_last_at,
+            commit=False,
+        )
+        # One transaction per committed page keeps the checkpoint aligned with data.
+        conn.commit()
+
+    async def _run_pages(start_ms: int) -> None:
+        pages = iter_ohlcv_pages(
+            exchange,
+            ccxt_pair,
+            timeframe=TIMEFRAME,
+            timeframe_ms=TIMEFRAME_MS,
+            since_ms=start_ms,
+            until_ms=end_ms,
+            limit=BATCH_LIMIT,
+            sleep_floor=SLEEP_FLOOR,
+            sleep=asyncio.sleep,
+        )
+        if job.exchange == "bybit":
+            # Bybit paginates newest-to-oldest; commit only after all backward pages
+            # succeed so a mid-fetch crash never advances MAX(timestamp) past missing history.
+            collected: List[List[Any]] = []
+            async for page in pages:
+                collected.extend(page)
+            normalized_all = normalize_ohlcv_page(
+                collected,
+                job=job,
+                timeframe_ms=TIMEFRAME_MS,
+                closed_before_ms=closed_boundary_ms,
+            )
+            for offset in range(0, len(normalized_all), BATCH_LIMIT):
+                _commit_rows(normalized_all[offset:offset + BATCH_LIMIT])
+            return
+
+        async for page in pages:
+            normalized = normalize_ohlcv_page(
+                page,
+                job=job,
+                timeframe_ms=TIMEFRAME_MS,
+                closed_before_ms=closed_boundary_ms,
+            )
+            _commit_rows(normalized)
+
+    bad_request_cls = getattr(ccxt, "BadRequest", ())
     try:
         markets = await exchange.load_markets()
         market = markets.get(ccxt_pair)
@@ -137,64 +217,26 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
             raise OhlcvUnavailableError(
                 f"{job.exchange} does not expose exact spot market {ccxt_pair}"
             )
-
-        while since_ms < end_ms:
-            page = await exchange.fetch_ohlcv(
-                ccxt_pair,
-                timeframe=TIMEFRAME,
-                since=since_ms,
-                limit=BATCH_LIMIT,
+        try:
+            await _run_pages(requested_start_ms)
+        except bad_request_cls as exc:
+            if job.exchange != "gateio" or not is_gateio_lookback_error(exc):
+                raise
+            retry_since_ms = gateio_retry_since_ms(
+                closed_boundary_ms,
+                TIMEFRAME_MS,
+                requested_start_ms,
+                max_points=max(1, GATEIO_MAX_POINTS - 5),
             )
-            if not page:
-                break
-
-            raw_timestamps = [int(row[0]) for row in page if row]
-            if not raw_timestamps:
-                raise RuntimeError("CCXT returned an OHLCV page without timestamps")
-            new_since_ms = max(raw_timestamps) + TIMEFRAME_MS
-            if new_since_ms <= since_ms:
-                raise RuntimeError("CCXT pagination did not advance")
-
-            normalized = normalize_ohlcv_page(
-                page,
-                job=job,
-                timeframe_ms=TIMEFRAME_MS,
-                closed_before_ms=closed_boundary_ms,
-            )
-            if normalized:
-                page_first_at = normalized[0]["datetime"]
-                page_last_at = normalized[-1]["datetime"]
-                new_first_at = _min_datetime(new_first_at, page_first_at)
-                new_last_at = _max_datetime(new_last_at, page_last_at)
-                total_rows += upsert_ohlcv_page(
-                    conn,
-                    table=DB_CFG["ohlcv_table"],
-                    rows=normalized,
-                    commit=False,
+            if retry_since_ms < end_ms:
+                logging.warning(
+                    "Gate.io lookback limit for %s %s (since=%s). Retrying from since=%s",
+                    job.exchange,
+                    job.symbol,
+                    requested_start_ms,
+                    retry_since_ms,
                 )
-                upsert_checkpoint(
-                    conn,
-                    table=DB_CFG["checkpoint_table"],
-                    job=job,
-                    last_ts_ms=int(normalized[-1]["timestamp"]),
-                    commit=False,
-                )
-                update_target_backfill_status(
-                    conn,
-                    table=DB_CFG["symbol_target_table"],
-                    job=job,
-                    status="running",
-                    actual_from=page_first_at,
-                    actual_to=page_last_at,
-                    commit=False,
-                )
-                # One transaction per API page keeps the checkpoint aligned with data.
-                conn.commit()
-
-            if new_since_ms >= end_ms or len(page) < BATCH_LIMIT:
-                break
-            since_ms = new_since_ms
-            await asyncio.sleep(max(exchange.rateLimit / 1000, SLEEP_FLOOR))
+                await _run_pages(retry_since_ms)
     finally:
         await exchange.close()
 
@@ -220,6 +262,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
         "actual_to": actual_to,
         "new_from": _min_datetime(previously_committed_from, new_first_at),
         "new_to": _max_datetime(previously_committed_to, new_last_at),
+        "closed_boundary_ms": end_ms,
     }
 
 
@@ -229,17 +272,28 @@ def _rebuild_aggregates(
     job: CmcBackfillJob,
     new_from: Optional[datetime],
     new_to: Optional[datetime],
+    closed_boundary_ms: Optional[int] = None,
 ) -> Dict[str, int]:
     if new_from is None or new_to is None:
         return {}
+    if closed_boundary_ms is None:
+        closed_boundary_ms = _last_closed_boundary_ms(datetime.now(timezone.utc))
     first_ts_ms = int(new_from.timestamp() * 1000)
     last_ts_ms = int(new_to.timestamp() * 1000)
     counts: Dict[str, int] = {}
     for target in AGGREGATE_CFG:
         bucket_ms = int(target["bucket_minutes"]) * 60 * 1000
         aggregate_start_ms = (first_ts_ms // bucket_ms) * bucket_ms
-        aggregate_end_ms = ((last_ts_ms // bucket_ms) + 1) * bucket_ms
-        counts[str(target["timeframe"])] = aggregate_ohlcv_window(
+        closed_bucket_end_ms = (closed_boundary_ms // bucket_ms) * bucket_ms
+        aggregate_end_ms = min(
+            ((last_ts_ms // bucket_ms) + 1) * bucket_ms,
+            closed_bucket_end_ms,
+        )
+        timeframe = str(target["timeframe"])
+        if aggregate_end_ms <= aggregate_start_ms:
+            counts[timeframe] = 0
+            continue
+        counts[timeframe] = aggregate_ohlcv_window(
             conn,
             source_table=DB_CFG["ohlcv_table"],
             target_table=str(target["target_table"]),
@@ -254,7 +308,10 @@ def _rebuild_aggregates(
 
 with DAG(
     dag_id="backfill_cmc_top30_historical_data_dag",
-    description="Backfill CMC Top 30 3m OHLCV by canonical symbol and exchange",
+    description=(
+        "Backfill CMC Top 50 3m OHLCV by canonical symbol and exchange "
+        "using legacy cmc_top30 names"
+    ),
     default_args={
         "owner": "crypto-data",
         "depends_on_past": False,
@@ -269,7 +326,15 @@ with DAG(
     catchup=False,
     max_active_tasks=TASK_CONCURRENCY,
     max_active_runs=1,
-    tags=["crypto", "cmc", "top30", "point-in-time", "backfill", "ccxt"],
+    tags=[
+        "crypto",
+        "cmc",
+        "top30",
+        "top50",
+        "point-in-time",
+        "backfill",
+        "ccxt",
+    ],
 ) as dag:
 
     @task
@@ -334,7 +399,7 @@ with DAG(
         auto_limit = int(API_CFG.get("auto_confirm_candle_limit", 2_000_000))
         if estimate > auto_limit and not conf["confirm_large_backfill"]:
             raise ValueError(
-                "Large CMC Top 30 backfill requires confirm_large_backfill=true: "
+                "Large CMC Top 50 backfill requires confirm_large_backfill=true: "
                 f"estimated_candles={estimate} limit={auto_limit}"
             )
         logging.info("Prepared %s jobs; estimated 3m candles=%s", len(jobs), estimate)
@@ -360,6 +425,7 @@ with DAG(
                     job=job,
                     new_from=result["new_from"],
                     new_to=result["new_to"],
+                    closed_boundary_ms=result.get("closed_boundary_ms"),
                 )
                 update_target_backfill_status(
                     conn,
@@ -415,7 +481,7 @@ with DAG(
                     """
                 )
                 report = {str(status): int(count) for status, count in cursor.fetchall()}
-                logging.info("CMC Top 30 data coverage: %s", report)
+                logging.info("CMC Top 50 data coverage: %s", report)
                 return report
         finally:
             conn.close()

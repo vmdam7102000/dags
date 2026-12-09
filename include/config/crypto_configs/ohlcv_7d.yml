@@ -8,4 +8,4 @@ ohlcv_7d:
     lookback_days: 365
     batch_days: 90
     bucket_minutes: 10080
-  schedule: "1 0 * * 0"
+  schedule: "30 0 * * 4"

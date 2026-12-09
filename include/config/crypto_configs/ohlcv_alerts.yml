@@ -1,0 +1,27 @@
+ohlcv_alerts:
+  # Schedules are explicitly UTC.
+  # 01:30 UTC = 08:30 Asia/Ho_Chi_Minh; 02:30 UTC = 09:30 Asia/Ho_Chi_Minh.
+  raw_schedule: "15 * * * *"
+  raw_recent_lookback_days: 7
+  # Slightly under 12h/24h so minor Airflow schedule jitter does not skip the next slot.
+  raw_recent_reminder_cooldown_hours: 11.5
+  raw_history_schedule: "30 2 * * *"
+  raw_history_reminder_cooldown_hours: 23.5
+  aggregate_schedule: "30 1 * * *"
+  aggregate_reminder_cooldown_hours: 23.5
+  aggregate_timeframes: ["15m", "1h", "2h", "4h", "8h", "1d", "7d"]
+  raw_grace_minutes: 10
+  aggregate_grace_minutes: 20
+  batch_size: 10
+  query_timeout_seconds: 120
+  execution_timeout_minutes: 50
+  gap_sample_limit: 5
+  display_timezone: "Asia/Ho_Chi_Minh"
+  telegram:
+    bot_token_variable: "telegram_bot_token"
+    chat_id_variable: "telegram_chat_id"
+    timeout_seconds: 10
+    attempts: 3
+    max_message_chars: 3500
+    inter_message_delay_seconds: 3.1
+    max_messages_per_run: 5

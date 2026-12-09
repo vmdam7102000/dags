@@ -1,6 +1,69 @@
 from __future__ import annotations
 
-from typing import Any, List, Optional, Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any, List, Mapping, Optional, Sequence
+
+
+def parse_conf_dt(value: Any, *, field_name: str = "datetime") -> Optional[datetime]:
+    """Parse an optional ISO-8601 datetime string from dag_run.conf."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"Invalid {field_name}: expected ISO-8601 string")
+    text = value.strip()
+    if not text:
+        return None
+    normalized = f"{text[:-1]}+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        return datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise ValueError(f"Invalid {field_name} ISO-8601 datetime: {value!r}") from exc
+
+
+def parse_conf_symbols(value: Any) -> Optional[List[str]]:
+    """Parse an optional comma-separated string or collection of symbols."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        symbols = [s.strip().upper() for s in value.split(",") if s.strip()]
+    elif isinstance(value, (list, tuple, set)):
+        symbols = [str(s).strip().upper() for s in value if str(s).strip()]
+    else:
+        raise ValueError("`symbols` must be a list or comma-separated string")
+    unique_symbols = sorted(set(symbols))
+    return unique_symbols or None
+
+
+def aggregation_window(
+    context: Mapping[str, Any],
+    *,
+    bucket_ms: int,
+    lookback_days: int,
+    since: Optional[datetime] = None,
+    until: Optional[datetime] = None,
+    now: Optional[datetime] = None,
+) -> tuple[int, int]:
+    """Return a UTC, end-exclusive window containing only closed buckets.
+
+    Scheduled/catchup runs end at their interval end. Manual runs retain the
+    logical-date default, with explicit since/until overrides for backfills.
+    """
+    if bucket_ms <= 0 or lookback_days <= 0:
+        raise ValueError("bucket_ms and lookback_days must be positive")
+
+    def utc(value: datetime) -> datetime:
+        return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+    run_type = getattr(context.get("dag_run"), "run_type", "scheduled")
+    reference = utc(context["logical_date"] if run_type == "manual" else context["data_interval_end"])
+    end = utc(until) if until is not None else reference
+    start = utc(since) if since is not None else end - timedelta(days=lookback_days)
+    if end <= start:
+        raise ValueError("End time must be greater than start time for aggregation window")
+    closed_end = int(utc(now or datetime.now(timezone.utc)).timestamp() * 1000) // bucket_ms * bucket_ms
+    start_ms = int(start.timestamp() * 1000) // bucket_ms * bucket_ms
+    end_ms = min(int(end.timestamp() * 1000) // bucket_ms * bucket_ms, closed_end)
+    return start_ms, end_ms
 
 
 def aggregate_ohlcv_window(
