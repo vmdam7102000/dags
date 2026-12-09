@@ -93,6 +93,9 @@ def insert_dynamic_records(
             values = [rec.get(k) for k in json_keys]
             cursor.execute(insert_sql, values)
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         cursor.close()
         if managed_conn and conn:

@@ -47,6 +47,7 @@ marketaux_news:
     company_limit: 20
     news_table: "raw_global_stock_data.news_articles"
     conflict_keys:
+      - "company_id"
       - "mongo_uuid"
     columns:
       - json_key: "mongo_uuid"
