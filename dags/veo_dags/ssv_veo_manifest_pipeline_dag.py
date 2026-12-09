@@ -86,7 +86,7 @@ with DAG(
         "retries": 1,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval=None,
+    schedule_interval="25 18 * * *",  # Daily 18:25 UTC (01:25 Asia/Ho_Chi_Minh)
     start_date=datetime(2026, 5, 14, tzinfo=timezone.utc),
     catchup=False,
     max_active_runs=1,
