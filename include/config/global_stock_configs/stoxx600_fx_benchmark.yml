@@ -1,0 +1,86 @@
+stoxx600_fx_benchmark:
+  schedule: "30 23 * * 1-5"
+  timezone: "Europe/Paris"
+
+  api:
+    url: "https://eodhd.com/api/eod/{ticker}"
+    api_key_var: "eodhd_apikey"
+    timeout: 30
+    retries: 3
+    backoff: 1.5
+    lookback_days: 7
+    from_param: "from"
+    to_param: "to"
+    fmt: "json"
+    throttle_seconds: 1
+
+  fx:
+    base_currency: "EUR"
+    quote_currencies:
+      - "CHF"
+      - "DKK"
+      - "GBP"
+      - "NOK"
+      - "PLN"
+      - "SEK"
+      - "USD"
+
+  benchmark:
+    ticker: "LYYA.XETRA"
+    name: "LYYA.XETRA"
+    exchange: "XETRA"
+    universe: "benchmark"
+    is_active: false
+
+  db:
+    postgres_conn_id: "keynum-central-pg"
+    company_table: "raw_global_stock_data.companies"
+
+    fx_table: "raw_global_stock_data.fx_daily_rates"
+    fx_conflict_keys:
+      - "date"
+      - "base_currency"
+      - "quote_currency"
+    fx_update_columns:
+      - "rate"
+    fx_columns:
+      - json_key: "date"
+        column: "date"
+      - json_key: "base_currency"
+        column: "base_currency"
+      - json_key: "quote_currency"
+        column: "quote_currency"
+      - json_key: "rate"
+        column: "rate"
+
+    price_table: "raw_global_stock_data.daily_prices"
+    price_conflict_keys:
+      - "company_id"
+      - "ticker"
+      - "date"
+    price_update_columns:
+      - "open"
+      - "high"
+      - "low"
+      - "close"
+      - "adjusted_close"
+      - "volume"
+    price_columns:
+      - json_key: "company_id"
+        column: "company_id"
+      - json_key: "ticker"
+        column: "ticker"
+      - json_key: "date"
+        column: "date"
+      - json_key: "open"
+        column: "open"
+      - json_key: "high"
+        column: "high"
+      - json_key: "low"
+        column: "low"
+      - json_key: "close"
+        column: "close"
+      - json_key: "adjusted_close"
+        column: "adjusted_close"
+      - json_key: "volume"
+        column: "volume"

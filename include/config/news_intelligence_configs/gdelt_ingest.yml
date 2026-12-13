@@ -1,0 +1,30 @@
+gdelt_ingest:
+  schedule: "15 14,23 * * 1-5"
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+  default_domain: "global_stock"
+  default_discovery_mode: "gkg_bulk" # options: gkg_bulk | doc_batched
+  default_lookback_hours: 14
+  trigger_chat_dag_id: "evaluate_news_chat_dag"
+  trigger_decisions_dag_id: "evaluate_news_decisions_dag"
+
+  gkg_max_files_per_run: 120
+  gkg_download_workers: 6
+  max_hits_per_entity_per_run: 200
+  doc_url: "https://api.gdeltproject.org/api/v2/doc/doc"
+  doc_request_interval_seconds: 5.0
+  doc_max_query_chars: 220
+
+  http_timeout_seconds: 12
+  fetch_max_retries: 0
+  fetch_max_retry_after_seconds: 5
+  fetch_host_circuit_threshold: 4
+  fetch_workers: 16
+  fetch_max_per_host: 3
+  max_fetch_per_run: 2000
+  max_article_fetch_attempts: 2
+  min_content_chars: 300
+  max_content_chars: 80000
+  snippet_chars: 600
+  user_agent: "NewsIntelligence/1.0"

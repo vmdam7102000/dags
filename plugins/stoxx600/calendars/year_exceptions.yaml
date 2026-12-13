@@ -1,0 +1,51 @@
+calendars:
+  # Manual one-off exchange adjustments.
+  # Structure:
+  #   add:
+  #     "2026": ["2026-12-24", ...]
+  #   remove:
+  #     "2026": ["2026-05-01", ...]
+  #
+  # Keep empty by default; populate when exchange notices require overrides.
+  xetra:
+    add: {}
+    remove: {}
+  euronext_core:
+    add: {}
+    remove: {}
+  dublin:
+    add: {}
+    remove: {}
+  milan:
+    add: {}
+    remove: {}
+  oslo:
+    add: {}
+    remove: {}
+  lse:
+    add: {}
+    remove: {}
+  stockholm:
+    add: {}
+    remove: {}
+  helsinki:
+    add: {}
+    remove: {}
+  copenhagen:
+    add: {}
+    remove: {}
+  swiss:
+    add: {}
+    remove: {}
+  madrid:
+    add: {}
+    remove: {}
+  vienna:
+    add: {}
+    remove: {}
+  warsaw:
+    add: {}
+    remove: {}
+  nyse:
+    add: {}
+    remove: {}

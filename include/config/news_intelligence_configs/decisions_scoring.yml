@@ -1,0 +1,39 @@
+decisions_scoring:
+  schedule: null
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+  default_domain: "global_stock"
+
+  api:
+    api_key_var: "openrouter_apikey"
+    decisions_url: "https://openrouter.ai/api/alpha/decisions"
+    input_mode: "snippet"   # options: snippet | full_text
+    snippet_chars: 600
+    snippet_batch_size: 6   # set to 1 for single-article isolation
+    timeout: 180
+    max_retries: 2
+    relevance_threshold: 0.70
+    questions_batch_size: 16
+    max_highlights: 8
+    max_content_chars: 12000
+    neutral_threshold: 0.05
+
+  evaluation:
+    lookback_hours: 48
+    max_articles_per_entity_per_run: 20
+    max_workers: 6
+    min_content_chars: 200
+    sleep_seconds: 0.0
+
+  models:
+    gdelt_gemini_decision:
+      model_name: "google/gemini-decision-1"
+      max_workers: 6
+      provider: null
+      allow_fallbacks: true
+    gdelt_jev:
+      model_name: "typesafe/jev-1.14"
+      max_workers: 4
+      provider: "typesafe"
+      allow_fallbacks: false

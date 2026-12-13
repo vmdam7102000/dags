@@ -1,0 +1,34 @@
+gdelt_backfill:
+  schedule: null
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+  default_domain: "global_stock"
+  default_lookback_days: 150
+  default_models:
+    - "gdelt_gemini"
+    - "gdelt_gpt"
+    - "gdelt_gemini_decision"
+    - "gdelt_jev"
+  default_profiles:
+    - "conservative"
+    - "aggressive"
+  default_max_articles_per_entity_per_day_chat: 20
+  default_max_articles_per_entity_per_day_decisions: 20
+  allow_seendate_fallback: true
+  publish_snapshots_by_default: true
+
+  # High-throughput overrides applied during historical backfill
+  gkg_download_workers: 6
+  fetch_workers: 24
+  fetch_max_per_host: 3
+  http_timeout_seconds: 10
+  fetch_max_retries: 0
+  fetch_max_retry_after_seconds: 5
+  fetch_host_circuit_threshold: 4
+  max_fetch_per_entity: 30
+  max_fetch_per_run: 2500
+
+  # Optional OpenRouter concurrency overrides (null = use per-model defaults in chat_scoring.yml / decisions_scoring.yml)
+  chat_max_workers: null
+  decisions_max_workers: null

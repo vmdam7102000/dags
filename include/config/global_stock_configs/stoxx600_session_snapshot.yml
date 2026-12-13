@@ -1,0 +1,28 @@
+stoxx600_session_snapshot:
+  schedule: "02 0,15 * * 1-5"
+  timezone: "Europe/Paris"
+  default_source_backend: "news_intelligence" # news_intelligence | raw_global_stock_data | all
+  models_var: "stoxx_sentiment_models"
+  allow_seendate_fallback: true
+
+  backends:
+    raw_global_stock_data:
+      news_source: "marketaux"
+      default_models:
+        gemini: "google/gemini-3.1-flash-lite"
+        gpt: "openai/gpt-5-nano"
+
+    news_intelligence:
+      news_source: "gdelt"
+      domain: "global_stock"
+      default_models:
+        gdelt_gemini: "google/gemini-3.1-flash-lite"
+        gdelt_gpt: "openai/gpt-5-nano"
+        gdelt_gemini_decision: "google/gemini-decision-1"
+        gdelt_jev: "typesafe/jev-1.14"
+
+  db:
+    postgres_conn_id: "keynum-central-pg"
+    company_table: "raw_global_stock_data.companies"
+    collection_runs_table: "stoxx600_strategy.collection_runs"
+    ingestion_runs_table: "news_intelligence.ingestion_runs"

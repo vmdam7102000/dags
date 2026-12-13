@@ -1,0 +1,40 @@
+chat_scoring:
+  schedule: null
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+  default_domain: "global_stock"
+
+  api:
+    api_key_var: "openrouter_apikey"
+    api_url: "https://openrouter.ai/api/v1/chat/completions"
+    timeout: 60
+    retries: 3
+    response_format: "json_object"
+    positive_threshold: 60.0
+    negative_threshold: 40.0
+
+  evaluation:
+    lookback_hours: 48
+    batch_size: 10
+    max_per_entity: 50
+    max_workers: 8
+    require_body: true
+    min_content_chars: 200
+    sleep_seconds: 0.0
+
+  models:
+    gdelt_gemini:
+      model_name: "google/gemini-3.1-flash-lite"
+      max_workers: 8
+      extra_body:
+        reasoning:
+          enabled: false
+        include_reasoning: false
+    gdelt_gpt:
+      model_name: "openai/gpt-5-nano"
+      max_workers: 8
+      extra_body:
+        reasoning:
+          effort: "minimal"
+        include_reasoning: false

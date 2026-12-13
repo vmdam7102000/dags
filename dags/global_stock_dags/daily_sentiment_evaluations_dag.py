@@ -34,7 +34,12 @@ def _determine_sentiment(score: Optional[float]) -> str:
     return "neutral"
 
 
-def _fetch_candidates(conn, logical_date: datetime) -> List[Dict[str, Any]]:
+def _fetch_candidates(
+    conn,
+    logical_date: datetime,
+    model_name: str,
+    tickers: Optional[List[str]] = None,
+) -> List[Dict[str, Any]]:
     lookback_days = int(EVAL_CFG.get("lookback_days", 1))
     start_date = (logical_date - timedelta(days=lookback_days)).date()
     end_date = logical_date.date()
@@ -42,6 +47,12 @@ def _fetch_candidates(conn, logical_date: datetime) -> List[Dict[str, Any]]:
     company_table = POSTGRES_CFG["company_table"]
     news_table = POSTGRES_CFG["news_table"]
     evaluation_table = POSTGRES_CFG["evaluation_table"]
+
+    ticker_clause = ""
+    params: List[Any] = [model_name, start_date, start_date, end_date]
+    if tickers:
+        ticker_clause = "AND c.ticker = ANY(%s)"
+        params.append(tickers)
 
     sql = f"""
         SELECT
@@ -55,16 +66,17 @@ def _fetch_candidates(conn, logical_date: datetime) -> List[Dict[str, Any]]:
         FROM {news_table} n
         JOIN {company_table} c ON c.id = n.company_id
         LEFT JOIN {evaluation_table} se
-            ON se.article_id = n.id
-        WHERE n.published_at >= %s
+            ON se.article_id = n.id AND se.model_name = %s
+        WHERE (n.published_at >= %s OR n.fetched_at >= %s)
           AND n.published_at < %s
           AND se.id IS NULL
+          {ticker_clause}
         ORDER BY n.published_at DESC
     """
     
     cursor = conn.cursor()
     try:
-        cursor.execute(sql, (start_date, end_date))
+        cursor.execute(sql, params)
         rows = cursor.fetchall()
     finally:
         cursor.close()
@@ -136,9 +148,9 @@ def _call_openrouter(
     session: requests.Session,
     company_name: str,
     articles: List[Dict[str, str]],
+    model_name: str,
 ) -> List[Dict[str, Any]]:
     api_key = Variable.get(OPENROUTER_CFG.get("api_key_var"))
-    model_name = OPENROUTER_CFG.get("model_name")
 
     headers = {
         "Authorization": f"Bearer {api_key}"
@@ -147,6 +159,9 @@ def _call_openrouter(
         "model": model_name,
         "messages": [{"role": "user", "content": _build_prompt(company_name, articles)}],
     }
+    if model_name.startswith("google/gemini-3"):
+        payload["reasoning"] = {"enabled": False}
+        payload["include_reasoning"] = False
     response_format = OPENROUTER_CFG.get("response_format")
     if response_format == "json_object":
         payload["response_format"] = {"type": "json_object"}
@@ -212,7 +227,7 @@ def _upsert_evaluations(conn, records: List[Dict[str, Any]]) -> int:
             sentiment_label,
             evaluated_at
         )
-        VALUES (%s, %s, %s, %s, %s, NOW())
+        VALUES (%s, %s, %s, %s, %s, NOW() AT TIME ZONE 'UTC')
         ON CONFLICT (article_id, model_name)
         DO UPDATE SET
             is_relevant = EXCLUDED.is_relevant,
@@ -276,24 +291,27 @@ def _iter_company_batches(
             yield company_name, articles[i : i + batch_size]
 
 
-def _evaluate_and_store(logical_date: datetime) -> int:
+def _evaluate_and_store(
+    logical_date: datetime,
+    model_name: str,
+    tickers: Optional[List[str]] = None,
+) -> int:
     hook = PostgresHook(postgres_conn_id=POSTGRES_CFG["postgres_conn_id"])
     conn = hook.get_conn()
     session = requests.Session()
 
     processed = 0
     try:
-        candidates = _fetch_candidates(conn, logical_date)
+        candidates = _fetch_candidates(conn, logical_date, model_name, tickers=tickers)
         if not candidates:
             logging.info("No unevaluated articles found")
             return 0
 
-        model_name = OPENROUTER_CFG.get("model_name")
         sleep_seconds = float(EVAL_CFG.get("sleep_seconds", 1))
 
         for company_name, batch in _iter_company_batches(candidates):
             payload = [{"uuid": item["uuid"], "text": item["text"]} for item in batch]
-            results = _call_openrouter(session, company_name, payload)
+            results = _call_openrouter(session, company_name, payload, model_name)
             if not results:
                 logging.info("No results for %s batch size %s", company_name, len(batch))
                 time.sleep(sleep_seconds)
@@ -347,8 +365,28 @@ with DAG(
     def evaluate() -> Dict[str, Any]:
         context = get_current_context()
         logical_date = context["logical_date"]
-        processed = _evaluate_and_store(logical_date)
-        return {"processed": processed}
+        configured = Variable.get(
+            "stoxx_sentiment_models", default_var=OPENROUTER_CFG["model_name"]
+        )
+        models = list(dict.fromkeys(m.strip() for m in configured.split(",") if m.strip()))
+        if not models:
+            raise ValueError("No sentiment models configured")
+        raw_tickers = Variable.get(
+            "stoxx_sentiment_tickers",
+            default_var=Variable.get("stoxx_news_tickers", default_var="", deserialize_json=False),
+            deserialize_json=False,
+        )
+        tickers = sorted({t.strip() for t in raw_tickers.split(",") if t.strip()}) or None
+        dag_run = context.get("dag_run")
+        collection_run_id = ((dag_run.conf or {}) if dag_run else {}).get("collection_run_id")
+        processed = sum(_evaluate_and_store(logical_date, model, tickers=tickers) for model in models)
+        logging.info(
+            "Evaluated sentiment for models=%s processed=%s collection_run_id=%s",
+            models,
+            processed,
+            collection_run_id,
+        )
+        return {"processed": processed, "collection_run_id": collection_run_id}
 
     evaluate_task = evaluate()
     trigger_aggregation = TriggerDagRunOperator(

@@ -5,7 +5,8 @@ import hashlib
 import logging
 import re
 import time
-from datetime import datetime, timedelta
+import unicodedata
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 import requests
@@ -15,6 +16,7 @@ from airflow.models import Variable
 from airflow.operators.python import get_current_context
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.postgres.hooks.postgres import PostgresHook
+from psycopg2.extras import Json
 # from pymongo import MongoClient, UpdateOne
 # from pymongo.errors import BulkWriteError
 
@@ -149,17 +151,62 @@ def _normalize_company_name(name: str) -> str:
     return " ".join(tokens)
 
 
+_OR_SUFFIX_TOKENS = {"PLC", "AG", "AB", "LTD", "BV", "SE", "NA", "SA", "SPA", "NV", "SAS"}
+_OR_GENERIC_END = {"bank", "group", "holding", "plc", "corp", "corporation", "sa", "nv", "ag", "inc", "ltd", "auto", "e"}
+_OR_STOPWORDS = {"and", "&", "of"}
+
+
+def _build_or_name_variants(entity_name: str) -> List[str]:
+    base = (entity_name or "").strip()
+    if not base:
+        return []
+    variants: List[str] = []
+
+    def _add(val: str) -> None:
+        if not val:
+            return
+        ascii_form = re.sub(r"\s+", " ", unicodedata.normalize("NFKD", val).encode("ascii", "ignore").decode("ascii")).strip()
+        nfc_form = re.sub(r"\s+", " ", unicodedata.normalize("NFC", val)).strip()
+        for form in (nfc_form, ascii_form):
+            if len(form) >= 2 and form not in variants:
+                variants.append(form)
+
+    _add(base)
+    words = base.split()
+    while words:
+        if len(words) >= 2 and words[-2].lower() == "class" and len(words[-1]) == 1:
+            words = words[:-2]
+            if words:
+                _add(" ".join(words))
+            continue
+        token_norm = re.sub(r"[.\s]", "", words[-1]).upper()
+        if token_norm in _OR_SUFFIX_TOKENS:
+            words = words[:-1]
+            if words:
+                _add(" ".join(words))
+            continue
+        break
+
+    base_words = base.split()
+    for n in range(1, min(5, len(base_words) + 1)):
+        prefix = " ".join(base_words[:n])
+        last_word = prefix.split()[-1].lower()
+        if last_word in _OR_STOPWORDS:
+            continue
+        if last_word in _OR_GENERIC_END and n <= 2:
+            continue
+        if n == 1 and prefix.lower() in GENERIC_BLOCKLIST:
+            continue
+        _add(prefix)
+    return variants
+
+
 def _build_search_terms(name: str) -> List[str]:
+    variants = _build_or_name_variants(name)
+    if variants:
+        return ["(" + "|".join(f'"{v}"' for v in variants[:8]) + ")"]
     normalized = _normalize_company_name(name)
-    if not normalized:
-        return [name.strip()] if name.strip() else []
-    tokens = normalized.split()
-    terms = [normalized]
-    if len(tokens) >= 2:
-        terms.append(" ".join(tokens[:2]))
-    max_terms = API_CFG.get("max_search_terms", 2)
-    deduped = list(dict.fromkeys(terms))
-    return deduped[:max_terms]
+    return [normalized] if normalized else ([name.strip()] if name.strip() else [])
 
 
 def _parse_published_at(value: Optional[str]) -> Optional[datetime]:
@@ -320,6 +367,8 @@ def _paginate_news(
         page_params[page_param] = page
         page_params[limit_param] = limit
         payload = _request_marketaux_json(url, page_params, session, budget)
+        if payload is None:
+            raise RuntimeError("Marketaux request failed after retries")
         data = _extract_articles(payload)
         if not data:
             break
@@ -408,8 +457,7 @@ def _fetch_news_for_company(
     budget: Dict[str, Optional[int]],
 ) -> List[Dict[str, Any]]:
     if not API_KEY:
-        logging.warning("Marketaux API key is missing")
-        return []
+        raise RuntimeError("Marketaux API key is missing")
     base_params = {
         API_CFG.get("api_key_param", "api_token"): API_KEY,
         **_build_date_filters(logical_date, days_back),
@@ -493,6 +541,8 @@ def _prepare_postgres_records(
         published_at = _parse_published_at(article.get("published_at"))
         if not published_at:
             continue
+        if published_at.tzinfo is not None:
+            published_at = published_at.astimezone(timezone.utc).replace(tzinfo=None)
         records.append(
             {
                 "mongo_uuid": _ensure_uuid(article),
@@ -632,9 +682,17 @@ with DAG(
             params.append(universe)
         where_clause = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
 
+        strategy_tickers = Variable.get("stoxx_news_tickers", default_var="", deserialize_json=False)
+        if strategy_tickers:
+            tickers = sorted({ticker.strip() for ticker in strategy_tickers.split(",") if ticker.strip()})
+            if tickers:
+                where_parts.append(f"c.{ticker_col} = ANY(%s)")
+                params.append(tickers)
+                where_clause = f"WHERE {' AND '.join(where_parts)}"
+
         limit_clause = ""
         company_limit = DB_CFG.get("company_limit")
-        if company_limit:
+        if company_limit and not strategy_tickers:
             limit_clause = "LIMIT %s"
             params.append(int(company_limit))
 
@@ -677,9 +735,9 @@ with DAG(
         return [companies[i : i + CHUNK_SIZE] for i in range(0, len(companies), CHUNK_SIZE)]
 
     @task
-    def sync_company_batch(companies: List[Dict[str, Any]]) -> None:
+    def sync_company_batch(companies: List[Dict[str, Any]]) -> Dict[str, Any]:
         if not companies:
-            return
+            return {"complete": [], "failed": {}}
         context = get_current_context()
         logical_date = context["logical_date"]
 
@@ -692,35 +750,150 @@ with DAG(
 
         budget = _init_request_budget(conn, logical_date)
         api_name = API_CFG.get("api_name", "marketaux")
+        complete: List[str] = []
+        failed: Dict[str, str] = {}
 
         try:
-            for company in companies:
+            for idx, company in enumerate(companies):
+                ticker = str(company.get("ticker") or "").strip()
                 try:
                     _sync_one(company, logical_date, conn, collection, session, budget)
+                    if ticker:
+                        complete.append(ticker)
                 except MarketauxLimitReached:
                     logging.warning("%s API limit reached; stopping batch", api_name)
+                    for remaining in companies[idx:]:
+                        rem_ticker = str(remaining.get("ticker") or "").strip()
+                        if rem_ticker:
+                            failed[rem_ticker] = "marketaux_limit_reached"
                     break
-                except MarketauxPaymentRequired as exc:
-                    logging.error(
-                        "Marketaux payment required; stopping batch",
+                except MarketauxPaymentRequired:
+                    logging.error("Marketaux payment required; stopping batch")
+                    for remaining in companies[idx:]:
+                        rem_ticker = str(remaining.get("ticker") or "").strip()
+                        if rem_ticker:
+                            failed[rem_ticker] = "marketaux_payment_required"
+                    break
+                except Exception as exc:
+                    logging.warning(
+                        "Marketaux sync failed for %s: %s",
+                        ticker or company.get("name"),
+                        exc,
                     )
-                    break
+                    if ticker:
+                        failed[ticker] = f"{type(exc).__name__}: {str(exc)[:200]}"
         finally:
             _increment_api_usage(conn, api_name, logical_date.date(), budget.get("count", 0))
             session.close()
             # mongo_client.close()
             conn.close()
 
+        return {"complete": complete, "failed": failed}
+
+    @task
+    def record_collection_run(batch_results: List[Dict[str, Any]]) -> Dict[str, Any]:
+        context = get_current_context()
+        dag_run = context["dag_run"]
+        logical_date = context["logical_date"]
+        run_id = dag_run.run_id
+        dag_id = context["dag"].dag_id
+        started_at = getattr(dag_run, "start_date", None) or datetime.now(timezone.utc)
+        completed_at = datetime.now(timezone.utc)
+
+        complete_set = set()
+        failed_map: Dict[str, str] = {}
+        for batch in batch_results or []:
+            if not isinstance(batch, dict):
+                continue
+            for ticker in batch.get("complete") or []:
+                complete_set.add(str(ticker))
+            for ticker, reason in (batch.get("failed") or {}).items():
+                failed_map[str(ticker)] = str(reason)
+        complete_set -= set(failed_map)
+        complete_tickers = sorted(complete_set)
+
+        if complete_tickers and not failed_map:
+            status = "complete"
+        elif complete_tickers and failed_map:
+            status = "partial"
+        else:
+            status = "failed"
+
+        table = DB_CFG.get("collection_runs_table", "stoxx600_strategy.collection_runs")
+        metadata = {
+            "complete_count": len(complete_tickers),
+            "failed_count": len(failed_map),
+        }
+
+        hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
+        conn = hook.get_conn()
+        try:
+            with conn.cursor() as cursor:
+                cursor.execute("SET TIME ZONE 'UTC'")
+                cursor.execute("SELECT to_regclass(%s)", (table,))
+                if cursor.fetchone()[0] is None:
+                    logging.warning(
+                        "Collection runs table %s does not exist yet; skipping coverage log",
+                        table,
+                    )
+                else:
+                    cursor.execute(
+                        f"""
+                        INSERT INTO {table} (
+                            run_id, dag_id, logical_date, started_at, completed_at,
+                            complete_tickers, failed_tickers, status, metadata
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (run_id) DO UPDATE SET
+                            dag_id = EXCLUDED.dag_id,
+                            logical_date = EXCLUDED.logical_date,
+                            started_at = EXCLUDED.started_at,
+                            completed_at = EXCLUDED.completed_at,
+                            complete_tickers = EXCLUDED.complete_tickers,
+                            failed_tickers = EXCLUDED.failed_tickers,
+                            status = EXCLUDED.status,
+                            metadata = EXCLUDED.metadata
+                        """,
+                        (
+                            run_id,
+                            dag_id,
+                            logical_date,
+                            started_at,
+                            completed_at,
+                            complete_tickers,
+                            Json(failed_map),
+                            status,
+                            Json(metadata),
+                        ),
+                    )
+                    conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+        summary = {
+            "run_id": run_id,
+            "status": status,
+            "complete_count": len(complete_tickers),
+            "failed_count": len(failed_map),
+        }
+        logging.info("Recorded Marketaux collection run: %s", summary)
+        return summary
+
     companies = get_companies()
     company_batches = chunk_companies(companies)
     sync_tasks = sync_company_batch.expand(companies=company_batches)
+    record_run = record_collection_run(sync_tasks)
 
     trigger_evaluations = TriggerDagRunOperator(
         task_id="trigger_daily_sentiment_evaluations",
         trigger_dag_id="daily_sentiment_evaluations_dag",
         execution_date="{{ logical_date }}",
+        conf={"collection_run_id": "{{ run_id }}"},
         reset_dag_run=True,
         wait_for_completion=False,
     )
 
-    sync_tasks >> trigger_evaluations
+    record_run >> trigger_evaluations

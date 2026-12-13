@@ -1,4 +1,5 @@
 sentix-romeo/.*
 tests/.*
 scripts/.*
-
+plugins/.*
+include/.*

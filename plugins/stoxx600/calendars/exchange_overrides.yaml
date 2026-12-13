@@ -1,0 +1,34 @@
+master_calendar: xetra
+fallback_calendar: xetra
+master_run_policy: xetra_or_euronext_core_open
+
+# Route ticker suffixes to exchange calendars.
+# Unknown suffixes fall back to `fallback_calendar`.
+suffix_to_calendar:
+  AS: euronext_core
+  BR: euronext_core
+  PA: euronext_core
+  LS: euronext_core
+
+  IR: dublin
+  MI: milan
+  OL: oslo
+
+  LSE: lse
+  XETRA: xetra
+  F: xetra
+  STU: xetra
+
+  ST: stockholm
+  HE: helsinki
+  CO: copenhagen
+
+  SW: swiss
+  MC: madrid
+  VI: vienna
+  WAR: warsaw
+
+  US: nyse
+  IL: dublin
+
+  LI: xetra

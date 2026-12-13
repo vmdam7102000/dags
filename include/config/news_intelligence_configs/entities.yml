@@ -1,0 +1,65 @@
+news_entities:
+  schedule: "0 2 * * *"
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+
+  global_stock:
+    enabled: true
+    source_table: "raw_global_stock_data.companies"
+    universe: "STOXX600"
+    exclude_suffixes:
+      - ".MI"
+    alias_overrides:
+      "BP.LSE": ["BP plc", "British Petroleum"]
+      "SAP.XETRA": ["SAP SE", "SAP software"]
+      "ABBN.SW": ["ABB Ltd", "ABB Group"]
+      "INGA.AS": ["ING Groep", "ING Group", "ING Bank"]
+      "BMW.XETRA": ["BMW AG", "BMW Group", "Bayerische Motoren Werke"]
+      "SHEL.LSE": ["Shell plc", "Royal Dutch Shell"]
+      "TTE.PA": ["TotalEnergies", "TotalEnergies SE"]
+      "NXT.LSE": ["Next plc"]
+      "AIR.PA": ["Airbus", "Airbus SE"]
+      "BARC.LSE": ["Barclays", "Barclays PLC", "Barclays Bank"]
+      "RWE.XETRA": ["RWE AG", "RWE Group", "RWE energy"]
+
+  crypto:
+    enabled: true
+    source_mode: "top100_info" # options: top100_info | cmc_top30
+    source_table: "raw_crypto_data.coin_marketcap_top100_info"
+    exclude_stablecoins: true
+    limit: 100
+    alias_overrides:
+      "BTC": ["Bitcoin", "BTC"]
+      "ETH": ["Ethereum", "Ether", "ETH"]
+      "SOL": ["Solana"]
+      "XRP": ["Ripple", "XRP"]
+      "LINK": ["Chainlink"]
+      "NEAR": ["NEAR Protocol"]
+      "TON": ["Toncoin", "The Open Network"]
+
+  static_domains:
+    electricity:
+      enabled: true
+      default_entity_type: "power_market"
+      entities:
+        - code: "DE_POWER"
+          name: "Germany Power Market"
+          entity_type: "power_market"
+          aliases: ["German power prices", "Germany electricity", "German power grid", "EPEX SPOT Germany"]
+        - code: "FR_POWER"
+          name: "France Power Market"
+          entity_type: "power_market"
+          aliases: ["French nuclear power", "France electricity", "EDF nuclear", "French power prices"]
+        - code: "UK_POWER"
+          name: "UK Power Market"
+          entity_type: "power_market"
+          aliases: ["UK electricity prices", "UK power grid", "National Grid UK", "Ofgem"]
+        - code: "TTF_GAS"
+          name: "European TTF Natural Gas"
+          entity_type: "commodity"
+          aliases: ["TTF gas", "Dutch TTF", "European natural gas prices"]
+        - code: "EU_ETS"
+          name: "EU Carbon Emissions Market"
+          entity_type: "commodity"
+          aliases: ["EU ETS", "EU carbon price", "European carbon allowances"]
