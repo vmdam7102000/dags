@@ -172,7 +172,7 @@ with DAG(
     schedule=BACKFILL_CFG.get("schedule"),
     start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
     catchup=False,
-    max_active_runs=1,
+    max_active_runs=5,
     is_paused_upon_creation=True,
     tags=["news", "news_intelligence", "gdelt", "backfill", "stoxx600"],
 ) as dag:
