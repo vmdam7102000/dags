@@ -410,6 +410,29 @@ def sync_static_domain_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Lis
     return results
 
 
+def _build_trie_regex(words: Sequence[str]) -> str:
+    """Compile a list of lowercase aliases into a longest-match prefix-trie regex."""
+    root: Dict[str, Any] = {}
+    for word in words:
+        node = root
+        for ch in word:
+            node = node.setdefault(ch, {})
+        node[""] = True
+
+    def _emit(node: Dict[str, Any]) -> str:
+        has_end = "" in node
+        children = [(k, v) for k, v in node.items() if k != ""]
+        if not children:
+            return ""
+        parts = [re.escape(ch) + _emit(sub) for ch, sub in sorted(children)]
+        body = parts[0] if len(parts) == 1 else "(?:" + "|".join(parts) + ")"
+        if has_end:
+            return "(?:" + body + ")?"
+        return body
+
+    return _emit(root)
+
+
 class AliasMatcher:
     """Fast compiled word-boundary matcher across all active entities in a domain."""
 
@@ -424,11 +447,10 @@ class AliasMatcher:
                 key = text.lower()
                 alias_to_entities.setdefault(key, []).append((eid, text))
 
-        # Sort longest aliases first so multi-word phrases take precedence cleanly
         ordered_aliases = sorted(alias_to_entities.keys(), key=len, reverse=True)
         self._alias_to_entities = alias_to_entities
         if ordered_aliases:
-            pattern = r"(?<![A-Za-z0-9])(" + "|".join(re.escape(a) for a in ordered_aliases) + r")(?![A-Za-z0-9])"
+            pattern = r"(?<![A-Za-z0-9])(" + _build_trie_regex(ordered_aliases) + r")(?![A-Za-z0-9])"
             self._regex = re.compile(pattern, re.IGNORECASE)
         else:
             self._regex = None

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import atexit
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 import csv
 from datetime import datetime, timedelta, timezone
 import io
 import logging
+import multiprocessing
 import re
 from time import monotonic, sleep
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
@@ -241,6 +244,101 @@ def list_gkg_files_for_range(
         )
 
 
+_WORKER_MATCHER: AliasMatcher | None = None
+_WORKER_CLIENT: httpx.Client | None = None
+
+
+def _close_gkg_worker() -> None:
+    global _WORKER_CLIENT
+    if _WORKER_CLIENT is not None:
+        try:
+            _WORKER_CLIENT.close()
+        except Exception:
+            pass
+        _WORKER_CLIENT = None
+
+
+def _init_gkg_worker(
+    timeout: float,
+    user_agent: str,
+) -> None:
+    global _WORKER_CLIENT
+    _WORKER_CLIENT = httpx.Client(
+        timeout=httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=15.0),
+        limits=httpx.Limits(max_connections=4, max_keepalive_connections=2),
+        trust_env=False,
+        follow_redirects=True,
+        headers={"User-Agent": user_agent},
+    )
+    atexit.register(_close_gkg_worker)
+
+
+def _download_and_parse_gkg_file(
+    client: httpx.Client,
+    matcher: AliasMatcher,
+    idx: int,
+    stamp: datetime,
+    file_url: str,
+    window_start: datetime,
+    window_end: datetime,
+    max_hits: int,
+) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]]]:
+    req_entry: Dict[str, Any] = {
+        "scope_key": f"gkg:{stamp.strftime('%Y%m%d%H%M%S')}",
+        "request_ref": file_url,
+        "window_start": stamp - timedelta(minutes=15),
+        "window_end": stamp,
+        "status": "complete",
+        "result_count": 0,
+        "attempts": 1,
+        "error": None,
+    }
+    file_hits: List[Dict[str, Any]] = []
+    try:
+        zresp = client.get(file_url)
+        zresp.raise_for_status()
+        with zipfile.ZipFile(io.BytesIO(zresp.content)) as zf:
+            csv_name = next((n for n in zf.namelist() if n.lower().endswith(".csv")), None)
+            if not csv_name:
+                raise ValueError("empty_gkg_zip")
+            with zf.open(csv_name) as raw_member:
+                text_stream = io.TextIOWrapper(raw_member, encoding="utf-8", errors="replace")
+                file_hits = parse_gkg_csv_stream(
+                    text_stream,
+                    matcher,
+                    window_start=window_start,
+                    window_end=window_end,
+                    max_hits_per_entity=max_hits,
+                )
+        req_entry["result_count"] = len(file_hits)
+    except Exception as exc:
+        LOG.warning("GDELT GKG file failed (%s): %s", file_url, exc)
+        req_entry["status"] = "failed"
+        req_entry["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+    return idx, req_entry, file_hits
+
+
+def _gkg_process_worker(
+    idx: int,
+    stamp: datetime,
+    file_url: str,
+    window_start: datetime,
+    window_end: datetime,
+    max_hits: int,
+) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]]]:
+    assert _WORKER_CLIENT is not None and _WORKER_MATCHER is not None
+    return _download_and_parse_gkg_file(
+        _WORKER_CLIENT,
+        _WORKER_MATCHER,
+        idx,
+        stamp,
+        file_url,
+        window_start,
+        window_end,
+        max_hits,
+    )
+
+
 def discover_gkg_bulk(
     entities: Sequence[Mapping[str, Any]],
     *,
@@ -254,7 +352,8 @@ def discover_gkg_bulk(
     timeout = max(30.0, float(cfg.get("gkg_http_timeout_seconds", 45)))
     max_files = int(cfg.get("gkg_max_files_per_run", 120))
     max_hits = int(cfg.get("max_hits_per_entity_per_run", 200))
-    workers = max(1, min(12, int(cfg.get("gkg_download_workers", 6))))
+    workers = max(1, min(16, int(cfg.get("gkg_download_workers", 6))))
+    user_agent = str(cfg.get("user_agent", "NewsIntelligence/1.0"))
     filelist_url = normalize_gdelt_url(
         cfg.get("gkg_filelist_url")
         or (
@@ -264,134 +363,177 @@ def discover_gkg_bulk(
         )
     )
 
-    matcher = AliasMatcher(entities)
-    requests_log: List[Dict[str, Any]] = []
-    merged_hits: Dict[str, Dict[str, Any]] = {}
-    limits = httpx.Limits(
-        max_connections=max(8, workers * 2),
-        max_keepalive_connections=max(4, workers),
-    )
-
-    with httpx.Client(
-        timeout=httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=15.0),
-        transport=transport,
-        limits=limits,
-        trust_env=False,
-        follow_redirects=True,
-        headers={"User-Agent": cfg.get("user_agent", "NewsIntelligence/1.0")},
-    ) as client:
-        if prefiltered_files is not None:
-            files = sorted(
+    if prefiltered_files is not None:
+        files = sorted(
+            (
                 (
-                    (
-                        ts if isinstance(ts, datetime) else datetime.fromisoformat(str(ts)),
-                        normalize_gdelt_url(str(url)),
-                    )
-                    for ts, url in prefiltered_files
-                ),
-                key=lambda item: item[0],
-            )
-        else:
+                    ts if isinstance(ts, datetime) else datetime.fromisoformat(str(ts)),
+                    normalize_gdelt_url(str(url)),
+                )
+                for ts, url in prefiltered_files
+            ),
+            key=lambda item: item[0],
+        )
+    else:
+        with httpx.Client(
+            timeout=httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=15.0),
+            transport=transport,
+            trust_env=False,
+            follow_redirects=True,
+            headers={"User-Agent": user_agent},
+        ) as list_client:
             files = fetch_gkg_filelist_streaming(
-                client,
+                list_client,
                 filelist_url,
                 window_start=window_start,
                 window_end=window_end,
             )
             if not files and filelist_url == GDELT_LASTUPDATE_URL:
                 files = fetch_gkg_filelist_streaming(
-                    client,
+                    list_client,
                     GDELT_MASTERFILELIST_URL,
                     window_start=window_start,
                     window_end=window_end,
                 )
 
-        if len(files) > max_files:
-            LOG.warning(
-                "GDELT GKG file list has %d files; capping to latest %d",
-                len(files),
-                max_files,
-            )
-            files = files[-max_files:]
+    if len(files) > max_files:
+        LOG.warning(
+            "GDELT GKG file list has %d files; capping to latest %d",
+            len(files),
+            max_files,
+        )
+        files = files[-max_files:]
 
-        def _download_and_parse(idx_item: Tuple[int, Tuple[datetime, str]]) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]]]:
-            idx, (stamp, file_url) = idx_item
-            req_entry: Dict[str, Any] = {
-                "scope_key": f"gkg:{stamp.strftime('%Y%m%d%H%M%S')}",
-                "request_ref": file_url,
-                "window_start": stamp - timedelta(minutes=15),
-                "window_end": stamp,
-                "status": "complete",
-                "result_count": 0,
-                "attempts": 1,
-                "error": None,
-            }
-            file_hits: List[Dict[str, Any]] = []
-            try:
-                zresp = client.get(file_url)
-                zresp.raise_for_status()
-                with zipfile.ZipFile(io.BytesIO(zresp.content)) as zf:
-                    csv_name = next((n for n in zf.namelist() if n.lower().endswith(".csv")), None)
-                    if not csv_name:
-                        raise ValueError("empty_gkg_zip")
-                    with zf.open(csv_name) as raw_member:
-                        text_stream = io.TextIOWrapper(raw_member, encoding="utf-8", errors="replace")
-                        file_hits = parse_gkg_csv_stream(
-                            text_stream,
-                            matcher,
-                            window_start=window_start,
-                            window_end=window_end,
-                            max_hits_per_entity=max_hits,
-                        )
-                req_entry["result_count"] = len(file_hits)
-            except Exception as exc:
-                LOG.warning("GDELT GKG file failed (%s): %s", file_url, exc)
-                req_entry["status"] = "failed"
-                req_entry["error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
-            return idx, req_entry, file_hits
+    requests_log: List[Dict[str, Any]] = []
+    merged_hits: Dict[str, Dict[str, Any]] = {}
+    t0 = monotonic()
+    total_files = len(files)
+    results_by_idx: Dict[int, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
 
-        t0 = monotonic()
-        total_files = len(files)
-        indexed = list(enumerate(files))
-        results_by_idx: Dict[int, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
+    use_processes = (
+        bool(cfg.get("gkg_use_processes", True))
+        and transport is None
+        and workers > 1
+        and total_files > 1
+        and "fork" in multiprocessing.get_all_start_methods()
+        and not multiprocessing.current_process().daemon
+    )
 
-        if workers <= 1 or total_files <= 1:
-            for item in indexed:
-                idx, req_entry, file_hits = _download_and_parse(item)
-                results_by_idx[idx] = (req_entry, file_hits)
-        else:
+    matcher = AliasMatcher(entities)
+    ran_with_processes = False
+    if use_processes:
+        global _WORKER_MATCHER
+        pool_workers = min(workers, total_files)
+        prev_matcher = _WORKER_MATCHER
+        _WORKER_MATCHER = matcher
+        try:
+            ctx = multiprocessing.get_context("fork")
             done_count = 0
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                futures = [pool.submit(_download_and_parse, item) for item in indexed]
+            with ProcessPoolExecutor(
+                max_workers=pool_workers,
+                mp_context=ctx,
+                initializer=_init_gkg_worker,
+                initargs=(timeout, user_agent),
+            ) as pool:
+                futures = [
+                    pool.submit(
+                        _gkg_process_worker,
+                        idx,
+                        stamp,
+                        file_url,
+                        window_start,
+                        window_end,
+                        max_hits,
+                    )
+                    for idx, (stamp, file_url) in enumerate(files)
+                ]
                 for fut in as_completed(futures):
                     idx, req_entry, file_hits = fut.result()
                     results_by_idx[idx] = (req_entry, file_hits)
                     done_count += 1
                     if done_count % 24 == 0 or done_count == total_files:
                         LOG.info(
-                            "GDELT GKG progress: %d/%d files downloaded & matched (workers=%d, elapsed=%.1fs)",
+                            "GDELT GKG progress: %d/%d files downloaded & matched (workers=%d, mode=process, elapsed=%.1fs)",
                             done_count,
                             total_files,
-                            workers,
+                            pool_workers,
                             monotonic() - t0,
                         )
+            ran_with_processes = True
+        except (AssertionError, PermissionError, OSError, BrokenProcessPool) as exc:
+            LOG.warning(
+                "ProcessPoolExecutor unavailable for GDELT GKG (%s); falling back to ThreadPoolExecutor",
+                exc,
+            )
+            results_by_idx.clear()
+        finally:
+            _WORKER_MATCHER = prev_matcher
 
-        for idx in range(total_files):
-            req_entry, file_hits = results_by_idx[idx]
-            for hit in file_hits:
-                norm = hit["normalized_url"]
-                existing = merged_hits.get(norm)
-                if existing is None:
-                    merged_hits[norm] = hit
-                else:
-                    if not existing["title"] and hit["title"]:
-                        existing["title"] = hit["title"]
-                    for eid, aliases in hit["entities"].items():
-                        bucket = existing["entities"].setdefault(eid, [])
-                        for alias in aliases:
-                            if alias not in bucket:
-                                bucket.append(alias)
-            requests_log.append(req_entry)
+    if not ran_with_processes and total_files > 0:
+        limits = httpx.Limits(
+            max_connections=max(8, workers * 2),
+            max_keepalive_connections=max(4, workers),
+        )
+        with httpx.Client(
+            timeout=httpx.Timeout(connect=10.0, read=timeout, write=10.0, pool=15.0),
+            transport=transport,
+            limits=limits,
+            trust_env=False,
+            follow_redirects=True,
+            headers={"User-Agent": user_agent},
+        ) as client:
+            if workers <= 1 or total_files <= 1:
+                for idx, (stamp, file_url) in enumerate(files):
+                    _, req_entry, file_hits = _download_and_parse_gkg_file(
+                        client, matcher, idx, stamp, file_url, window_start, window_end, max_hits
+                    )
+                    results_by_idx[idx] = (req_entry, file_hits)
+            else:
+                done_count = 0
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    futures = [
+                        pool.submit(
+                            _download_and_parse_gkg_file,
+                            client,
+                            matcher,
+                            idx,
+                            stamp,
+                            file_url,
+                            window_start,
+                            window_end,
+                            max_hits,
+                        )
+                        for idx, (stamp, file_url) in enumerate(files)
+                    ]
+                    for fut in as_completed(futures):
+                        idx, req_entry, file_hits = fut.result()
+                        results_by_idx[idx] = (req_entry, file_hits)
+                        done_count += 1
+                        if done_count % 24 == 0 or done_count == total_files:
+                            LOG.info(
+                                "GDELT GKG progress: %d/%d files downloaded & matched (workers=%d, mode=thread, elapsed=%.1fs)",
+                                done_count,
+                                total_files,
+                                workers,
+                                monotonic() - t0,
+                            )
+
+    for idx in range(total_files):
+        req_entry, file_hits = results_by_idx[idx]
+        for hit in file_hits:
+            norm = hit["normalized_url"]
+            existing = merged_hits.get(norm)
+            if existing is None:
+                merged_hits[norm] = hit
+            else:
+                if not existing["title"] and hit["title"]:
+                    existing["title"] = hit["title"]
+                for eid, aliases in hit["entities"].items():
+                    bucket = existing["entities"].setdefault(eid, [])
+                    for alias in aliases:
+                        if alias not in bucket:
+                            bucket.append(alias)
+        requests_log.append(req_entry)
 
     return list(merged_hits.values()), requests_log
 
