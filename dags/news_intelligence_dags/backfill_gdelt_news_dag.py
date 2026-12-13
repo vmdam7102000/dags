@@ -374,7 +374,6 @@ with DAG(
         selected_models = [(mk, model_map[mk]) for mk in meta["models"] if mk in model_map]
         profiles = list(meta["profiles"])
         days = _iter_dates(meta["start_date"], meta["end_date"])
-        now_utc = datetime.now(timezone.utc)
         today_paris = datetime.now(PARIS).date()
 
         hook = PostgresHook(postgres_conn_id=BACKFILL_CFG["postgres_conn_id"])
@@ -431,7 +430,7 @@ with DAG(
                                 payload = build_from_airflow(
                                     evidence,
                                     cur=cur,
-                                    eval_cutoff_override=now_utc,
+                                    eval_cutoff_override=datetime.now(timezone.utc) + timedelta(seconds=1),
                                     bucket_by_published=True,
                                     allow_seendate_fallback=bool(meta["allow_seendate_fallback"]),
                                     allow_unevaluated_backfill=True,
