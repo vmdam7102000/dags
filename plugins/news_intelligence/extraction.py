@@ -159,6 +159,7 @@ def parse_html(raw: str, url: str, *, min_chars: int = 300) -> Tuple[str, str | 
     return text, title, data, canonical
 
 
+_HTML_PARSE_LOCK = threading.Lock()
 _CIRCUIT_BREAKER_ERRORS = {
     "network_error",
     "http_403",
@@ -258,9 +259,11 @@ def fetch_article(
         if raw_html is None:
             raise RemoteError("too_many_redirects")
 
-        text, title, meta, canonical = parse_html(raw_html, result.final_url or url, min_chars=min_chars)
-        text = text[:max_chars]
-        pub_ts, pub_err = extract_published_time(raw_html)
+        raw_clean = raw_html.replace("\x00", "")
+        with _HTML_PARSE_LOCK:
+            text, title, meta, canonical = parse_html(raw_clean, result.final_url or url, min_chars=min_chars)
+            text = text[:max_chars]
+            pub_ts, pub_err = extract_published_time(raw_clean)
         result.status = "success"
         result.title = title
         result.text = text
