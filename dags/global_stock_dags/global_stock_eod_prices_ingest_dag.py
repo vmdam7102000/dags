@@ -1,9 +1,8 @@
-# dags/global_stock/sync_global_eod_prices_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
@@ -11,14 +10,16 @@ from airflow.models import Variable
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.eod_price_sync import sync_global_eod_one
+from plugins.common.batching import chunked
+from plugins.common.config import load_yaml_config
+from plugins.common.eod_price_sync import sync_global_eod_one
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("global_stock_configs/global_eod_prices.yml")["global_eod_prices"]
 API_CFG = CONFIG["api"]
 DB_CFG = CONFIG["db"]
 CHUNK_SIZE = 400  # keep number of batches under core.max_map_length
-API_KEY = Variable.get(API_CFG["api_key_var"], default_var="")
 ADJUSTED_UPDATE_COLUMNS = ("adjusted_close",)
 
 
@@ -31,15 +32,15 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval="0 3 * * *",  # daily at 03:00
-    start_date=datetime(2024, 1, 1),
+    schedule="0 3 * * *",  # daily at 03:00
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     tags=["stock", "global", "eod", "eodhd"],
 ) as dag:
 
     @task
-    def get_companies() -> List[Dict[str, Any]]:
+    def get_companies() -> list[dict[str, Any]]:
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
         cursor = conn.cursor()
@@ -51,21 +52,20 @@ with DAG(
             where_clause = " WHERE is_active = TRUE"
         try:
             cursor.execute(f"SELECT {id_col}, {ticker_col} FROM {table}{where_clause}")
-            companies = [
-                {"company_id": row[0], "ticker": row[1]} for row in cursor.fetchall()
-            ]
+            companies = [{"company_id": row[0], "ticker": row[1]} for row in cursor.fetchall()]
         finally:
             cursor.close()
             conn.close()
-        logging.info("Fetched %s companies from %s", len(companies), table)
+        LOG.info("Fetched %s companies from %s", len(companies), table)
         return companies
 
     @task
-    def chunk_companies(companies: List[Dict[str, Any]]) -> List[List[Dict[str, Any]]]:
-        return [companies[i : i + CHUNK_SIZE] for i in range(0, len(companies), CHUNK_SIZE)]
+    def chunk_companies(companies: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        return chunked(companies, CHUNK_SIZE)
 
     @task
-    def sync_company_batch(companies: List[Dict[str, Any]]) -> None:
+    def sync_company_batch(companies: list[dict[str, Any]]) -> None:
+        api_key = Variable.get(API_CFG["api_key_var"], default_var="")
         context = get_current_context()
         logical_date = context["logical_date"]
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
@@ -83,7 +83,7 @@ with DAG(
                     lookback_days=API_CFG.get("lookback_days", 30),
                     api_cfg=API_CFG,
                     db_cfg=DB_CFG,
-                    api_key=API_KEY,
+                    api_key=api_key,
                     update_columns=ADJUSTED_UPDATE_COLUMNS,
                     conn=conn,
                 )

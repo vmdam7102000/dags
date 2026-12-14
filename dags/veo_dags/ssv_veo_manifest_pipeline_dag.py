@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import shlex
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
@@ -42,37 +42,37 @@ def veo_fetch_command(*args: str) -> str:
         [
             "set -euo pipefail",
             f"PROJECT_DIR=${{SSV_VEO_PROJECT_DIR:-{shlex.quote(project_dir)}}}",
-            "cd \"${PROJECT_DIR}\"",
-            "echo \"[veo-dag] start=$(date -Is)\"",
-            "echo \"[veo-dag] user=$(id)\"",
-            "echo \"[veo-dag] pwd=$(pwd)\"",
-            f"echo \"[veo-dag] python={PYTHON_BIN}\"",
-            "if [ -n \"${SSV_VEO_PLAYWRIGHT_BROWSERS_PATH:-}\" ]; then",
-            "  export PLAYWRIGHT_BROWSERS_PATH=\"${SSV_VEO_PLAYWRIGHT_BROWSERS_PATH}\"",
-            "elif [ -z \"${PLAYWRIGHT_BROWSERS_PATH:-}\" ]; then",
-            "  export PLAYWRIGHT_BROWSERS_PATH=\"${HOME}/.cache/ms-playwright\"",
+            'cd "${PROJECT_DIR}"',
+            'echo "[veo-dag] start=$(date -Is)"',
+            'echo "[veo-dag] user=$(id)"',
+            'echo "[veo-dag] pwd=$(pwd)"',
+            f'echo "[veo-dag] python={PYTHON_BIN}"',
+            'if [ -n "${SSV_VEO_PLAYWRIGHT_BROWSERS_PATH:-}" ]; then',
+            '  export PLAYWRIGHT_BROWSERS_PATH="${SSV_VEO_PLAYWRIGHT_BROWSERS_PATH}"',
+            'elif [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then',
+            '  export PLAYWRIGHT_BROWSERS_PATH="${HOME}/.cache/ms-playwright"',
             "fi",
             "export PYTHONUNBUFFERED=1",
             "export DEBUG=${DEBUG:-pw:api,pw:browser*}",
-            "echo \"[veo-dag] PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH}\"",
+            'echo "[veo-dag] PLAYWRIGHT_BROWSERS_PATH=${PLAYWRIGHT_BROWSERS_PATH}"',
             (
-                "CHROMIUM_BIN=\"$(find \"${PLAYWRIGHT_BROWSERS_PATH}\" -maxdepth 4 -type f "
+                'CHROMIUM_BIN="$(find "${PLAYWRIGHT_BROWSERS_PATH}" -maxdepth 4 -type f '
                 "\\( -name 'chrome-headless-shell' -o -name 'headless_shell' -o -name 'chrome' \\) "
-                "-perm /111 2>/dev/null | head -n 1 || true)\""
+                '-perm /111 2>/dev/null | head -n 1 || true)"'
             ),
-            "if [ -n \"${CHROMIUM_BIN}\" ]; then",
-            "  echo \"[veo-dag] chromium_bin=${CHROMIUM_BIN}\"",
+            'if [ -n "${CHROMIUM_BIN}" ]; then',
+            '  echo "[veo-dag] chromium_bin=${CHROMIUM_BIN}"',
             "else",
-            "  echo \"[veo-dag] missing Playwright Chromium binary under ${PLAYWRIGHT_BROWSERS_PATH}\"",
-            "  ls -ld \"${PLAYWRIGHT_BROWSERS_PATH}\" || true",
+            '  echo "[veo-dag] missing Playwright Chromium binary under ${PLAYWRIGHT_BROWSERS_PATH}"',
+            '  ls -ld "${PLAYWRIGHT_BROWSERS_PATH}" || true',
             "  exit 1",
             "fi",
             f"test -x {shlex.quote(PYTHON_BIN)}",
             f"test -f {shlex.quote(MANIFEST_PATH)}",
             _manifest_summary_command(),
-            f"echo \"[veo-dag] command={shlex.join(command)}\"",
+            f'echo "[veo-dag] command={shlex.join(command)}"',
             shlex.join(command),
-            "echo \"[veo-dag] finish=$(date -Is)\"",
+            'echo "[veo-dag] finish=$(date -Is)"',
         ]
     )
 
@@ -86,8 +86,8 @@ with DAG(
         "retries": 1,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval="25 18 * * *",  # Daily 18:25 UTC (01:25 Asia/Ho_Chi_Minh)
-    start_date=datetime(2026, 5, 14, tzinfo=timezone.utc),
+    schedule="25 18 * * *",  # Daily 18:25 UTC (01:25 Asia/Ho_Chi_Minh)
+    start_date=datetime(2026, 5, 14, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     tags=["veo", "ssv", "browser-automation"],
@@ -130,4 +130,3 @@ with DAG(
     )
 
     auto_login >> download_missing >> discover_events
-  

@@ -2,26 +2,37 @@
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import hashlib
 import json
 import re
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any
 from urllib.parse import urljoin, urlsplit
 
 import httpx
-from lxml import html as lxml_html
 import trafilatura
+from lxml import html as lxml_html
 
 try:
-    from plugins.news_intelligence.http_client import PublicWebTransport, RemoteError, retry_delay, validate_url
+    from plugins.news_intelligence.http_client import (
+        PublicWebTransport,
+        RemoteError,
+        retry_delay,
+        validate_url,
+    )
 except ImportError:
-    from airflow_etl.plugins.news_intelligence.http_client import PublicWebTransport, RemoteError, retry_delay, validate_url
+    from airflow_etl.plugins.news_intelligence.http_client import (
+        PublicWebTransport,
+        RemoteError,
+        retry_delay,
+        validate_url,
+    )
 
 MAX_BYTES = 5 * 1024 * 1024
 _CHALLENGE_MARKERS = (
@@ -59,12 +70,12 @@ def _read_stamp(value: Any) -> datetime | None:
         text = text[:-1] + "+00:00"
     try:
         stamp = datetime.fromisoformat(text)
-        return stamp.astimezone(timezone.utc) if stamp.tzinfo else None
+        return stamp.astimezone(UTC) if stamp.tzinfo else None
     except (ValueError, OverflowError):
         return None
 
 
-def extract_published_time(raw_html: str) -> Tuple[datetime | None, str | None]:
+def extract_published_time(raw_html: str) -> tuple[datetime | None, str | None]:
     """Extract explicit UTC publication timestamp from HTML meta or JSON-LD."""
     if not raw_html:
         return None, "missing_publication_time"
@@ -83,12 +94,15 @@ def extract_published_time(raw_html: str) -> Tuple[datetime | None, str | None]:
             types = node.get("@type", [])
             if isinstance(types, str):
                 types = [types]
-            if isinstance(types, list) and any(
-                isinstance(kind, str) and (kind.endswith("Article") or kind.endswith("BlogPosting"))
-                for kind in types
-            ):
-                if "datePublished" in node:
-                    yield node["datePublished"]
+            if (
+                isinstance(types, list)
+                and any(
+                    isinstance(kind, str)
+                    and (kind.endswith("Article") or kind.endswith("BlogPosting"))
+                    for kind in types
+                )
+            ) and ("datePublished" in node):
+                yield node["datePublished"]
             yield from _article_dates(node.get("@graph"))
             yield from _article_dates(node.get("mainEntity"))
 
@@ -113,7 +127,9 @@ def build_snippet(title: str | None, body: str | None, max_chars: int = 600) -> 
     return re.sub(r"\s+", " ", (title or "").strip())[:max_chars]
 
 
-def parse_html(raw: str, url: str, *, min_chars: int = 300) -> Tuple[str, str | None, dict, str | None]:
+def parse_html(
+    raw: str, url: str, *, min_chars: int = 300
+) -> tuple[str, str | None, dict, str | None]:
     tree = lxml_html.fromstring(raw)
     html_title = re.sub(r"\s+", " ", " ".join(tree.xpath("//title/text()"))).strip()
     if any(marker in html_title.lower() for marker in _CHALLENGE_MARKERS):
@@ -173,7 +189,9 @@ _CIRCUIT_BREAKER_ERRORS = {
 }
 
 
-def _build_fetch_client(cfg: Mapping[str, Any], *, transport=None, max_workers: int = 16) -> httpx.Client:
+def _build_fetch_client(
+    cfg: Mapping[str, Any], *, transport=None, max_workers: int = 16
+) -> httpx.Client:
     timeout_s = float(cfg.get("http_timeout_seconds", 12))
     connect_s = min(5.0, timeout_s)
     limits = httpx.Limits(
@@ -210,7 +228,9 @@ def fetch_article(
     current = url
 
     owns_client = client is None
-    active_client = _build_fetch_client(cfg, transport=transport, max_workers=4) if owns_client else client
+    active_client = (
+        _build_fetch_client(cfg, transport=transport, max_workers=4) if owns_client else client
+    )
 
     try:
         raw_html = None
@@ -228,13 +248,24 @@ def fetch_article(
                             break
                         if response.status_code == 429 or response.status_code >= 500:
                             if attempt < max_retries:
-                                sleep(retry_delay(response.headers, attempt, max_wait=max_retry_wait))
+                                sleep(
+                                    retry_delay(response.headers, attempt, max_wait=max_retry_wait)
+                                )
                                 continue
-                            raise RemoteError(f"http_{response.status_code}", status=response.status_code)
+                            raise RemoteError(
+                                f"http_{response.status_code}", status=response.status_code
+                            )
                         if not response.is_success:
-                            raise RemoteError(f"http_{response.status_code}", status=response.status_code)
+                            raise RemoteError(
+                                f"http_{response.status_code}", status=response.status_code
+                            )
                         ctype = (response.headers.get("content-type") or "").lower()
-                        if ctype and "html" not in ctype and "xml" not in ctype and "text" not in ctype:
+                        if (
+                            ctype
+                            and "html" not in ctype
+                            and "xml" not in ctype
+                            and "text" not in ctype
+                        ):
                             raise RemoteError("unsupported_content_type")
                         chunks = []
                         size = 0
@@ -261,7 +292,9 @@ def fetch_article(
 
         raw_clean = raw_html.replace("\x00", "")
         with _HTML_PARSE_LOCK:
-            text, title, meta, canonical = parse_html(raw_clean, result.final_url or url, min_chars=min_chars)
+            text, title, meta, canonical = parse_html(
+                raw_clean, result.final_url or url, min_chars=min_chars
+            )
             text = text[:max_chars]
             pub_ts, pub_err = extract_published_time(raw_clean)
         result.status = "success"
@@ -288,7 +321,7 @@ def fetch_articles_concurrent(
     cfg: Mapping[str, Any],
     *,
     transport=None,
-) -> List[Tuple[int, FetchOutcome]]:
+) -> list[tuple[int, FetchOutcome]]:
     """Fetch multiple pending URLs concurrently with connection pooling, per-host limits, and a host circuit breaker."""
     if not articles:
         return []
@@ -296,15 +329,16 @@ def fetch_articles_concurrent(
     per_host = max(1, int(cfg.get("fetch_max_per_host", 3)))
     circuit_threshold = int(cfg.get("fetch_host_circuit_threshold", 4))
     locks_guard = threading.Lock()
-    host_semaphores: Dict[str, threading.Semaphore] = {}
-    host_consecutive_failures: Dict[str, int] = {}
+    host_semaphores: dict[str, threading.Semaphore] = {}
+    host_consecutive_failures: dict[str, int] = {}
     host_circuit_open: set[str] = set()
 
     total = len(articles)
     t0 = time.monotonic()
 
     with _build_fetch_client(cfg, transport=transport, max_workers=max_workers) as shared_client:
-        def _run_one(item: Mapping[str, Any]) -> Tuple[int, FetchOutcome]:
+
+        def _run_one(item: Mapping[str, Any]) -> tuple[int, FetchOutcome]:
             article_id = int(item["id"])
             url = str(item["url"])
             host = (urlsplit(url).hostname or "").lower()
@@ -336,7 +370,7 @@ def fetch_articles_concurrent(
                             host_circuit_open.add(host)
             return article_id, outcome
 
-        results: List[Tuple[int, FetchOutcome]] = []
+        results: list[tuple[int, FetchOutcome]] = []
         if max_workers == 1 or total <= 1:
             for item in articles:
                 results.append(_run_one(item))

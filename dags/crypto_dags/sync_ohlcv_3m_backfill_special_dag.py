@@ -1,10 +1,9 @@
-# dags/crypto/sync_crypto_ohlcv_3m_backfill_special_dag.py
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import ccxt.async_support as ccxt
 from airflow import DAG
@@ -12,18 +11,24 @@ from airflow.decorators import task
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.ohlcv_aggregate import parse_conf_dt
-from plugins.utils.ohlcv_sync import (
+from plugins.common.config import load_yaml_config
+from plugins.crypto.ohlcv_aggregate import parse_conf_dt
+from plugins.crypto.ohlcv_sync import (
     closed_candle_boundary_ms,
     fetch_ohlcv_rows,
     gateio_retry_since_ms,
-    is_gateio_lookback_error as _is_gateio_lookback_error,
     normalize_ohlcv_page,
-    sort_unique_ohlcv_rows as _sort_unique_ohlcv_rows,
     store_ohlcv_with_checkpoint,
-    upsert_checkpoint as _upsert_checkpoint,
     upsert_ohlcv_page,
+)
+from plugins.crypto.ohlcv_sync import (
+    is_gateio_lookback_error as _is_gateio_lookback_error,
+)
+from plugins.crypto.ohlcv_sync import (
+    sort_unique_ohlcv_rows as _sort_unique_ohlcv_rows,
+)
+from plugins.crypto.ohlcv_sync import (
+    upsert_checkpoint as _upsert_checkpoint,
 )
 
 CONFIG = load_yaml_config("crypto_configs/ccxt_ohlcv_3m.yml")["ccxt_ohlcv_3m_backfill_special"]
@@ -49,20 +54,15 @@ PAIR_OVERRIDES = {
 }
 
 logger = logging.getLogger("ccxt_ohlcv_3m_backfill_special_dag")
-if not logger.handlers:
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
 
 
 def _ensure_utc(dt_value: datetime) -> datetime:
     if dt_value.tzinfo is None:
-        return dt_value.replace(tzinfo=timezone.utc)
-    return dt_value.astimezone(timezone.utc)
+        return dt_value.replace(tzinfo=UTC)
+    return dt_value.astimezone(UTC)
 
 
-def _since_from_checkpoint(last_ts_ms: Optional[int]) -> Optional[int]:
+def _since_from_checkpoint(last_ts_ms: int | None) -> int | None:
     if last_ts_ms is not None:
         return int(last_ts_ms) + _timeframe_to_ms(TIMEFRAME)
     try:
@@ -70,7 +70,7 @@ def _since_from_checkpoint(last_ts_ms: Optional[int]) -> Optional[int]:
     except (TypeError, ValueError):
         since_days = 0
     if since_days > 0:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
+        cutoff = datetime.now(UTC) - timedelta(days=since_days)
         return int(cutoff.timestamp() * 1000)
     return None
 
@@ -90,7 +90,7 @@ def _timeframe_to_ms(timeframe: str) -> int:
 
 
 def _now_ms() -> int:
-    return int(datetime.now(timezone.utc).timestamp() * 1000)
+    return int(datetime.now(UTC).timestamp() * 1000)
 
 
 def _resolve_market_symbol(exchange: ccxt.Exchange, symbol: str) -> str:
@@ -111,12 +111,12 @@ def _resolve_market_symbol(exchange: ccxt.Exchange, symbol: str) -> str:
     return override
 
 
-def load_pairs(conn, symbols: List[str]) -> List[Tuple[str, str]]:
+def load_pairs(conn, symbols: list[str]) -> list[tuple[str, str]]:
     if not symbols:
         return []
     sql = f"""
     SELECT symbol, available_exchange
-    FROM {DB_CFG['metadata_table']}
+    FROM {DB_CFG["metadata_table"]}
     WHERE available_exchange IS NOT NULL
       AND available_exchange <> ''
       AND UPPER(symbol) = ANY(%s)
@@ -125,8 +125,8 @@ def load_pairs(conn, symbols: List[str]) -> List[Tuple[str, str]]:
         cur.execute(sql, (symbols,))
         rows = cur.fetchall()
 
-    pairs: List[Tuple[str, str]] = []
-    seen: set[Tuple[str, str]] = set()
+    pairs: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for sym, exch_str in rows:
         exchanges = [e.strip().lower() for e in exch_str.split(",") if e.strip()]
         for ex in exchanges:
@@ -138,9 +138,9 @@ def load_pairs(conn, symbols: List[str]) -> List[Tuple[str, str]]:
     return pairs
 
 
-def load_checkpoint(conn, symbol: str, exchange_id: str) -> Optional[int]:
+def load_checkpoint(conn, symbol: str, exchange_id: str) -> int | None:
     sql = f"""
-    SELECT last_ts_ms FROM {DB_CFG['checkpoint_table']}
+    SELECT last_ts_ms FROM {DB_CFG["checkpoint_table"]}
     WHERE symbol=%s AND exchange=%s AND timeframe=%s
     """
     with conn.cursor() as cur:
@@ -163,13 +163,16 @@ def upsert_checkpoint(
     )
 
 
-def upsert_ohlcv(conn, records: List[Dict[str, Any]], *, commit: bool = True) -> int:
+def upsert_ohlcv(conn, records: list[dict[str, Any]], *, commit: bool = True) -> int:
     return upsert_ohlcv_page(
-        conn, table=DB_CFG["target_table"], rows=records, commit=commit,
+        conn,
+        table=DB_CFG["target_table"],
+        rows=records,
+        commit=commit,
     )
 
 
-def store_records(conn, symbol: str, exchange_id: str, records: List[Dict[str, Any]]) -> int:
+def store_records(conn, symbol: str, exchange_id: str, records: list[dict[str, Any]]) -> int:
     """Keep the repair script API while using the shared atomic writer."""
     return store_ohlcv_with_checkpoint(
         conn,
@@ -185,9 +188,9 @@ def store_records(conn, symbol: str, exchange_id: str, records: List[Dict[str, A
 async def _fetch_ohlcv(
     exchange: ccxt.Exchange,
     market_symbol: str,
-    since_ms: Optional[int],
-    until_ms: Optional[int],
-) -> List[List[Any]]:
+    since_ms: int | None,
+    until_ms: int | None,
+) -> list[list[Any]]:
     rows = await fetch_ohlcv_rows(
         exchange,
         market_symbol,
@@ -206,11 +209,11 @@ async def _fetch_ohlcv(
 async def fetch_for_pair(
     exchange_id: str,
     symbol: str,
-    since_ms: Optional[int],
-    until_ms: Optional[int],
+    since_ms: int | None,
+    until_ms: int | None,
     *,
-    closed_boundary_ms: Optional[int] = None,
-) -> List[Dict[str, Any]]:
+    closed_boundary_ms: int | None = None,
+) -> list[dict[str, Any]]:
     timeframe_ms = _timeframe_to_ms(TIMEFRAME)
     if closed_boundary_ms is None:
         closed_boundary_ms = closed_candle_boundary_ms(_now_ms(), timeframe_ms)
@@ -255,16 +258,16 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval=None,
-    start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    schedule=None,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
-    concurrency=PAIR_TASK_CONCURRENCY,
+    max_active_tasks=PAIR_TASK_CONCURRENCY,
     max_active_runs=1,
     tags=["crypto", "ccxt", "ohlcv", "3m", "backfill"],
 ) as dag:
 
     @task
-    def get_pairs() -> List[Dict[str, str]]:
+    def get_pairs() -> list[dict[str, str]]:
         if not TARGET_SYMBOLS:
             raise ValueError("Config include_symbols is empty for special backfill DAG")
 
@@ -284,7 +287,7 @@ with DAG(
             conn.close()
 
     @task(pool=POOL_NAME)
-    def sync_pair(pair: Dict[str, str]) -> None:
+    def sync_pair(pair: dict[str, str]) -> None:
         context = get_current_context()
         dag_run = context.get("dag_run")
         conf = dict(dag_run.conf or {}) if dag_run and dag_run.conf else {}
@@ -314,7 +317,9 @@ with DAG(
                 else _since_from_checkpoint(last_ts_ms)
             )
             until_ms = int(_ensure_utc(conf_until).timestamp() * 1000) if conf_until else None
-            until_ms = min(until_ms, closed_boundary_ms) if until_ms is not None else closed_boundary_ms
+            until_ms = (
+                min(until_ms, closed_boundary_ms) if until_ms is not None else closed_boundary_ms
+            )
             logger.info(
                 "Backfill fetching %s %s since=%s until=%s",
                 exchange_id,
@@ -323,10 +328,15 @@ with DAG(
                 until_ms,
             )
             try:
-                records = asyncio.run(fetch_for_pair(
-                    exchange_id, symbol, since_ms, until_ms,
-                    closed_boundary_ms=closed_boundary_ms,
-                ))
+                records = asyncio.run(
+                    fetch_for_pair(
+                        exchange_id,
+                        symbol,
+                        since_ms,
+                        until_ms,
+                        closed_boundary_ms=closed_boundary_ms,
+                    )
+                )
             except ccxt.BadRequest as exc:
                 if exchange_id != "gateio" or not _is_gateio_lookback_error(exc):
                     raise
@@ -357,10 +367,15 @@ with DAG(
                     retry_since_ms,
                     GATEIO_MAX_POINTS,
                 )
-                records = asyncio.run(fetch_for_pair(
-                    exchange_id, symbol, retry_since_ms, until_ms,
-                    closed_boundary_ms=closed_boundary_ms,
-                ))
+                records = asyncio.run(
+                    fetch_for_pair(
+                        exchange_id,
+                        symbol,
+                        retry_since_ms,
+                        until_ms,
+                        closed_boundary_ms=closed_boundary_ms,
+                    )
+                )
             if not records:
                 logger.info("No new data for %s %s", exchange_id, symbol)
                 return

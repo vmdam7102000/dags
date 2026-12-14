@@ -1,9 +1,8 @@
 """The Romeo signal.
 
-A pure translation of `build_strategy()` from the legacy
-/home/keynum/strategy_sentix/romeo_sp500.py. No I/O here -- give it two pandas
-Series and it returns a DataFrame. That is what makes it testable against the
-legacy output (see tests/test_romeo.py and scripts/reconcile.py).
+This module calculates the legacy weekly positions from two input series.
+The pure function is covered by tests/unit/test_sentix_romeo.py and the
+licensed reference data in tests/unit/test_sentix_legacy_parity.py.
 
 WHAT THE SIGNAL IS
 ------------------
@@ -48,6 +47,7 @@ the sibling script uses shift(2), shift(4) and shift(6) for three different
 purposes. There is no single inherited "Romeo lag". Use `apply_execution_lag()`
 and state the choice explicitly.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass, field

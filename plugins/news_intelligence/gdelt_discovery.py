@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import atexit
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
-from concurrent.futures.process import BrokenProcessPool
+import contextlib
 import csv
-from datetime import datetime, timedelta, timezone
 import io
 import logging
 import multiprocessing
 import re
-from time import monotonic, sleep
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
-from urllib.parse import urlsplit
 import zipfile
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
+from datetime import UTC, datetime, timedelta
+from time import monotonic, sleep
+from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -23,7 +25,11 @@ try:
     from plugins.news_intelligence.http_client import RemoteError, request_json, url_identity
 except ImportError:
     from airflow_etl.plugins.news_intelligence.entities import AliasMatcher
-    from airflow_etl.plugins.news_intelligence.http_client import RemoteError, request_json, url_identity
+    from airflow_etl.plugins.news_intelligence.http_client import (
+        RemoteError,
+        request_json,
+        url_identity,
+    )
 
 LOG = logging.getLogger(__name__)
 
@@ -40,7 +46,7 @@ def normalize_gdelt_url(url: str) -> str:
     """Upgrade http://data.gdeltproject.org/ to https:// to avoid per-file HTTP 301 round-trips."""
     cleaned = str(url or "").strip()
     if cleaned.lower().startswith("http://data.gdeltproject.org/"):
-        return "https://" + cleaned[len("http://"):]
+        return "https://" + cleaned[len("http://") :]
     return cleaned
 
 
@@ -50,7 +56,7 @@ def parse_gdelt_timestamp(value: str | None) -> datetime | None:
     text = value.strip()
     for fmt in ("%Y%m%d%H%M%S", "%Y%m%dT%H%M%SZ"):
         try:
-            return datetime.strptime(text, fmt).replace(tzinfo=timezone.utc)
+            return datetime.strptime(text, fmt).replace(tzinfo=UTC)
         except ValueError:
             continue
     return None
@@ -61,11 +67,11 @@ def parse_gkg_filelist(
     *,
     window_start: datetime,
     window_end: datetime,
-) -> List[Tuple[datetime, str]]:
+) -> list[tuple[datetime, str]]:
     """Extract sorted (timestamp_utc, url) for .gkg.csv.zip files inside (window_start, window_end]."""
-    start_utc = window_start.astimezone(timezone.utc)
-    end_utc = window_end.astimezone(timezone.utc)
-    selected: List[Tuple[datetime, str]] = []
+    start_utc = window_start.astimezone(UTC)
+    end_utc = window_end.astimezone(UTC)
+    selected: list[tuple[datetime, str]] = []
     seen_urls = set()
     for line in filelist_text.splitlines():
         parts = line.strip().split()
@@ -111,15 +117,15 @@ def parse_gkg_csv_stream(
     window_start: datetime | None = None,
     window_end: datetime | None = None,
     max_hits_per_entity: int = 200,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Scan a GDELT GKG v2 TSV stream and match active entities via compiled AliasMatcher."""
     csv.field_size_limit(10 * 1024 * 1024)
     reader = csv.reader(csv_stream, delimiter="\t")
-    start_utc = window_start.astimezone(timezone.utc) if window_start else None
-    end_utc = window_end.astimezone(timezone.utc) if window_end else None
+    start_utc = window_start.astimezone(UTC) if window_start else None
+    end_utc = window_end.astimezone(UTC) if window_end else None
 
-    by_url: Dict[str, Dict[str, Any]] = {}
-    entity_counts: Dict[int, int] = {}
+    by_url: dict[str, dict[str, Any]] = {}
+    entity_counts: dict[int, int] = {}
 
     for row in reader:
         if len(row) < 15:
@@ -152,7 +158,7 @@ def parse_gkg_csv_stream(
         if not normalized:
             continue
 
-        accepted: Dict[int, List[str]] = {}
+        accepted: dict[int, list[str]] = {}
         for eid, aliases in matched.items():
             if entity_counts.get(eid, 0) < max_hits_per_entity:
                 accepted[eid] = aliases
@@ -193,11 +199,11 @@ def fetch_gkg_filelist_streaming(
     *,
     window_start: datetime,
     window_end: datetime,
-) -> List[Tuple[datetime, str]]:
+) -> list[tuple[datetime, str]]:
     """Stream masterfilelist.txt or lastupdate.txt line-by-line with low memory usage."""
-    start_utc = window_start.astimezone(timezone.utc)
-    end_utc = window_end.astimezone(timezone.utc)
-    selected: List[Tuple[datetime, str]] = []
+    start_utc = window_start.astimezone(UTC)
+    end_utc = window_end.astimezone(UTC)
+    selected: list[tuple[datetime, str]] = []
     seen_urls = set()
     with client.stream("GET", filelist_url) as resp:
         resp.raise_for_status()
@@ -225,7 +231,7 @@ def list_gkg_files_for_range(
     window_end: datetime,
     cfg: Mapping[str, Any],
     transport=None,
-) -> List[Tuple[datetime, str]]:
+) -> list[tuple[datetime, str]]:
     """Fetch GDELT masterfilelist.txt once via streaming and filter all GKG URLs in [window_start, window_end]."""
     timeout = max(60.0, float(cfg.get("gkg_filelist_timeout_seconds", 60)))
     filelist_url = normalize_gdelt_url(cfg.get("gkg_filelist_url") or GDELT_MASTERFILELIST_URL)
@@ -251,10 +257,8 @@ _WORKER_CLIENT: httpx.Client | None = None
 def _close_gkg_worker() -> None:
     global _WORKER_CLIENT
     if _WORKER_CLIENT is not None:
-        try:
+        with contextlib.suppress(Exception):
             _WORKER_CLIENT.close()
-        except Exception:
-            pass
         _WORKER_CLIENT = None
 
 
@@ -282,8 +286,8 @@ def _download_and_parse_gkg_file(
     window_start: datetime,
     window_end: datetime,
     max_hits: int,
-) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]]]:
-    req_entry: Dict[str, Any] = {
+) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
+    req_entry: dict[str, Any] = {
         "scope_key": f"gkg:{stamp.strftime('%Y%m%d%H%M%S')}",
         "request_ref": file_url,
         "window_start": stamp - timedelta(minutes=15),
@@ -293,7 +297,7 @@ def _download_and_parse_gkg_file(
         "attempts": 1,
         "error": None,
     }
-    file_hits: List[Dict[str, Any]] = []
+    file_hits: list[dict[str, Any]] = []
     try:
         zresp = client.get(file_url)
         zresp.raise_for_status()
@@ -325,7 +329,7 @@ def _gkg_process_worker(
     window_start: datetime,
     window_end: datetime,
     max_hits: int,
-) -> Tuple[int, Dict[str, Any], List[Dict[str, Any]]]:
+) -> tuple[int, dict[str, Any], list[dict[str, Any]]]:
     assert _WORKER_CLIENT is not None and _WORKER_MATCHER is not None
     return _download_and_parse_gkg_file(
         _WORKER_CLIENT,
@@ -346,8 +350,8 @@ def discover_gkg_bulk(
     window_end: datetime,
     cfg: Mapping[str, Any],
     transport=None,
-    prefiltered_files: Sequence[Tuple[datetime, str]] | None = None,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    prefiltered_files: Sequence[tuple[datetime, str]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Download GDELT 15-minute GKG .zip feeds covering [window_start, window_end] and match locally."""
     timeout = max(30.0, float(cfg.get("gkg_http_timeout_seconds", 45)))
     max_files = int(cfg.get("gkg_max_files_per_run", 120))
@@ -404,11 +408,11 @@ def discover_gkg_bulk(
         )
         files = files[-max_files:]
 
-    requests_log: List[Dict[str, Any]] = []
-    merged_hits: Dict[str, Dict[str, Any]] = {}
+    requests_log: list[dict[str, Any]] = []
+    merged_hits: dict[str, dict[str, Any]] = {}
     t0 = monotonic()
     total_files = len(files)
-    results_by_idx: Dict[int, Tuple[Dict[str, Any], List[Dict[str, Any]]]] = {}
+    results_by_idx: dict[int, tuple[dict[str, Any], list[dict[str, Any]]]] = {}
 
     use_processes = (
         bool(cfg.get("gkg_use_processes", True))
@@ -554,11 +558,11 @@ def build_doc_batches(
     entities: Sequence[Mapping[str, Any]],
     *,
     max_query_chars: int = 220,
-) -> List[Tuple[str, List[Mapping[str, Any]]]]:
+) -> list[tuple[str, list[Mapping[str, Any]]]]:
     """Pack entity aliases into bounded OR-queries for GDELT DOC 2.0 API."""
-    batches: List[Tuple[str, List[Mapping[str, Any]]]] = []
-    current_phrases: List[str] = []
-    current_entities: List[Mapping[str, Any]] = []
+    batches: list[tuple[str, list[Mapping[str, Any]]]] = []
+    current_phrases: list[str] = []
+    current_entities: list[Mapping[str, Any]] = []
     suffix = " sourcelang:english"
 
     def _flush() -> None:
@@ -596,15 +600,15 @@ def discover_doc_batched(
     window_end: datetime,
     cfg: Mapping[str, Any],
     transport=None,
-) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Query GDELT DOC 2.0 API with batched OR-queries and 15-minute window splitting."""
     doc_url = cfg.get("doc_url", GDELT_DOC_URL)
     pacer = RequestPacer(float(cfg.get("doc_request_interval_seconds", 5.0)))
     timeout = float(cfg.get("http_timeout_seconds", 30))
     max_query_chars = int(cfg.get("doc_max_query_chars", 220))
     batches = build_doc_batches(entities, max_query_chars=max_query_chars)
-    requests_log: List[Dict[str, Any]] = []
-    merged_hits: Dict[str, Dict[str, Any]] = {}
+    requests_log: list[dict[str, Any]] = []
+    merged_hits: dict[str, dict[str, Any]] = {}
 
     with httpx.Client(
         timeout=timeout,
@@ -615,8 +619,8 @@ def discover_doc_batched(
         for batch_idx, (query, batch_entities) in enumerate(batches):
             batch_matcher = AliasMatcher(batch_entities)
             single_entity_id = int(batch_entities[0]["id"]) if len(batch_entities) == 1 else None
-            pending: List[Tuple[datetime, datetime]] = [
-                (window_start.astimezone(timezone.utc), window_end.astimezone(timezone.utc))
+            pending: list[tuple[datetime, datetime]] = [
+                (window_start.astimezone(UTC), window_end.astimezone(UTC))
             ]
             while pending:
                 w_start, w_end = pending.pop(0)
@@ -682,7 +686,11 @@ def discover_doc_batched(
                             url_words = re.sub(r"[^A-Za-z0-9]+", " ", urlsplit(raw_url).path)
                             matched = batch_matcher.match_text(title, url_words)
                             if not matched and single_entity_id is not None:
-                                matched = {single_entity_id: [str(batch_entities[0].get("display_name") or "")]}
+                                matched = {
+                                    single_entity_id: [
+                                        str(batch_entities[0].get("display_name") or "")
+                                    ]
+                                }
                             if not matched:
                                 continue
                             existing = merged_hits.get(norm)

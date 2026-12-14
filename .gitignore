@@ -1,18 +1,28 @@
-*.pyc
+# Python and local tools
 __pycache__/
-*sample*
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Local test suites, fixtures and integration runner
+tests/
+test/
+test_*.py
+*_test.py
+conftest.py
+/scripts/test_postgres.sh
+
+# Developer environments and licensed inputs
+.env
+.env.*
+!.env.example
 /sentix-romeo/
 kndev_sentix.tsv
 kndev_sentix.csv
 romeo_sp500.xlsx
-
-# Keep the repository's pre-existing local test tree ignored, while allowing
-# the production Sentix acceptance suite and licensed private fixtures.
-tests/
-!tests/
-tests/*
-!tests/test_sentix_*.py
-!tests/fixtures/
-tests/fixtures/*
-!tests/fixtures/sentix/
-!tests/fixtures/sentix/**

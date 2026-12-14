@@ -4,40 +4,237 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
 import unicodedata
+from collections.abc import Mapping, Sequence
+from typing import Any
 
 LOG = logging.getLogger(__name__)
 
 _LEGAL_SUFFIX_TOKENS = {
-    "PLC", "AG", "AB", "LTD", "BV", "SE", "NA", "SA", "SPA", "NV", "SAS",
-    "ASA", "OYJ", "CORP", "INC", "LIMITED", "HOLDING", "HOLDINGS", "GROUP",
+    "PLC",
+    "AG",
+    "AB",
+    "LTD",
+    "BV",
+    "SE",
+    "NA",
+    "SA",
+    "SPA",
+    "NV",
+    "SAS",
+    "ASA",
+    "OYJ",
+    "CORP",
+    "INC",
+    "LIMITED",
+    "HOLDING",
+    "HOLDINGS",
+    "GROUP",
 }
 _GENERIC_SINGLE_WORDS = {
-    "admiral", "aib", "air", "all", "ams", "auto", "bank", "base", "beam", "best", "bit", "block", "blue",
-    "bond", "cake", "capita", "carnival", "cash", "chain", "city", "cloud", "coin", "comp", "compass", "core",
-    "crown", "curve", "dash", "data", "delta", "direct", "edge", "energy", "euro",
-    "fast", "first", "flow", "food", "fuel", "fund", "future", "galapagos", "gas", "global",
-    "gold", "graph", "green", "group", "health", "home", "icon", "imperial", "index", "info",
-    "just", "keep", "kerry", "king", "kingfisher", "life", "line", "link", "live", "load", "logic", "maker",
-    "man", "mark", "market", "mask", "media", "meta", "metro", "mind", "mint", "moon", "move",
-    "near", "nel", "net", "new", "next", "node", "north", "ocean", "one", "open", "orange",
-    "orbit", "origin", "page", "park", "partners", "pay", "peak", "persimmon", "phoenix", "play", "plus", "point",
-    "power", "premier", "prime", "pulse", "pure", "quest", "rail", "real", "reef", "render",
-    "rise", "rock", "root", "rose", "royal", "rune", "safe", "sage", "salt", "sand", "scale",
-    "score", "seed", "sense", "share", "shell", "shift", "sign", "signify", "sky", "smart", "smiths",
-    "solar", "solid", "sonic", "sound", "south", "space", "spark", "speed", "spell",
-    "stack", "stage", "standard", "star", "state", "steel", "step", "stock", "stone", "store",
-    "storm", "story", "stream", "super", "surge", "swap", "swift", "sync", "tech",
-    "terra", "time", "token", "ton", "total", "tower", "trade", "trail", "trend",
-    "true", "trust", "turn", "ultra", "union", "unit", "unite", "united", "unity", "value", "vat", "vault",
-    "vega", "verse", "view", "vinci", "vision", "vital", "voice", "wave", "wealth", "west",
-    "wing", "wire", "wise", "world", "yield", "zero", "zone",
+    "admiral",
+    "aib",
+    "air",
+    "all",
+    "ams",
+    "auto",
+    "bank",
+    "base",
+    "beam",
+    "best",
+    "bit",
+    "block",
+    "blue",
+    "bond",
+    "cake",
+    "capita",
+    "carnival",
+    "cash",
+    "chain",
+    "city",
+    "cloud",
+    "coin",
+    "comp",
+    "compass",
+    "core",
+    "crown",
+    "curve",
+    "dash",
+    "data",
+    "delta",
+    "direct",
+    "edge",
+    "energy",
+    "euro",
+    "fast",
+    "first",
+    "flow",
+    "food",
+    "fuel",
+    "fund",
+    "future",
+    "galapagos",
+    "gas",
+    "global",
+    "gold",
+    "graph",
+    "green",
+    "group",
+    "health",
+    "home",
+    "icon",
+    "imperial",
+    "index",
+    "info",
+    "just",
+    "keep",
+    "kerry",
+    "king",
+    "kingfisher",
+    "life",
+    "line",
+    "link",
+    "live",
+    "load",
+    "logic",
+    "maker",
+    "man",
+    "mark",
+    "market",
+    "mask",
+    "media",
+    "meta",
+    "metro",
+    "mind",
+    "mint",
+    "moon",
+    "move",
+    "near",
+    "nel",
+    "net",
+    "new",
+    "next",
+    "node",
+    "north",
+    "ocean",
+    "one",
+    "open",
+    "orange",
+    "orbit",
+    "origin",
+    "page",
+    "park",
+    "partners",
+    "pay",
+    "peak",
+    "persimmon",
+    "phoenix",
+    "play",
+    "plus",
+    "point",
+    "power",
+    "premier",
+    "prime",
+    "pulse",
+    "pure",
+    "quest",
+    "rail",
+    "real",
+    "reef",
+    "render",
+    "rise",
+    "rock",
+    "root",
+    "rose",
+    "royal",
+    "rune",
+    "safe",
+    "sage",
+    "salt",
+    "sand",
+    "scale",
+    "score",
+    "seed",
+    "sense",
+    "share",
+    "shell",
+    "shift",
+    "sign",
+    "signify",
+    "sky",
+    "smart",
+    "smiths",
+    "solar",
+    "solid",
+    "sonic",
+    "sound",
+    "south",
+    "space",
+    "spark",
+    "speed",
+    "spell",
+    "stack",
+    "stage",
+    "standard",
+    "star",
+    "state",
+    "steel",
+    "step",
+    "stock",
+    "stone",
+    "store",
+    "storm",
+    "story",
+    "stream",
+    "super",
+    "surge",
+    "swap",
+    "swift",
+    "sync",
+    "tech",
+    "terra",
+    "time",
+    "token",
+    "ton",
+    "total",
+    "tower",
+    "trade",
+    "trail",
+    "trend",
+    "true",
+    "trust",
+    "turn",
+    "ultra",
+    "union",
+    "unit",
+    "unite",
+    "united",
+    "unity",
+    "value",
+    "vat",
+    "vault",
+    "vega",
+    "verse",
+    "view",
+    "vinci",
+    "vision",
+    "vital",
+    "voice",
+    "wave",
+    "wealth",
+    "west",
+    "wing",
+    "wire",
+    "wise",
+    "world",
+    "yield",
+    "zero",
+    "zone",
 }
 _STOPWORDS = {"and", "&", "of", "the", "for", "in", "on", "de", "la", "du"}
 
 
-def _clean_forms(value: str) -> List[str]:
+def _clean_forms(value: str) -> list[str]:
     base = re.sub(r"\s+", " ", (value or "").strip())
     if not base:
         return []
@@ -47,7 +244,7 @@ def _clean_forms(value: str) -> List[str]:
         " ",
         unicodedata.normalize("NFKD", base).encode("ascii", "ignore").decode("ascii"),
     ).strip()
-    forms: List[str] = []
+    forms: list[str] = []
     for form in (nfc, ascii_form):
         if form and form not in forms:
             forms.append(form)
@@ -60,10 +257,10 @@ def build_company_aliases(
     overrides: Sequence[str] | None = None,
     min_alias_length: int = 3,
     max_aliases: int = 8,
-) -> List[str]:
+) -> list[str]:
     """Generate high-precision name variants for European equities."""
     if overrides:
-        cleaned: List[str] = []
+        cleaned: list[str] = []
         for raw in overrides:
             for form in _clean_forms(str(raw)):
                 if len(form) >= min_alias_length and form not in cleaned:
@@ -75,7 +272,7 @@ def build_company_aliases(
     if not base:
         return []
 
-    variants: List[str] = []
+    variants: list[str] = []
 
     def _add(candidate: str) -> None:
         for form in _clean_forms(candidate):
@@ -117,7 +314,7 @@ def build_crypto_aliases(
     *,
     overrides: Sequence[str] | None = None,
     max_aliases: int = 6,
-) -> List[str]:
+) -> list[str]:
     """Generate high-precision aliases for crypto tokens without matching common English words."""
     if overrides:
         cleaned = []
@@ -128,7 +325,7 @@ def build_crypto_aliases(
         if cleaned:
             return cleaned[:max_aliases]
 
-    variants: List[str] = []
+    variants: list[str] = []
 
     def _add(candidate: str) -> None:
         for form in _clean_forms(candidate):
@@ -154,7 +351,7 @@ def build_crypto_aliases(
     return variants[:max_aliases] or ([clean_name] if clean_name else [clean_sym])
 
 
-def _upsert_entities(db, rows: Sequence[Tuple[Any, ...]], json_wrapper) -> int:
+def _upsert_entities(db, rows: Sequence[tuple[Any, ...]], json_wrapper) -> int:
     if not rows:
         return 0
     sql = """
@@ -189,12 +386,20 @@ def _upsert_entities(db, rows: Sequence[Tuple[Any, ...]], json_wrapper) -> int:
             domain, entity_type, code, name, aliases, ext_ref, active = row
             cur.execute(
                 sql,
-                (domain, entity_type, code, name, list(aliases), json_wrapper(ext_ref), bool(active)),
+                (
+                    domain,
+                    entity_type,
+                    code,
+                    name,
+                    list(aliases),
+                    json_wrapper(ext_ref),
+                    bool(active),
+                ),
             )
     return len(rows)
 
 
-def sync_global_stock_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, Any]:
+def sync_global_stock_entities(db, cfg: Mapping[str, Any], json_wrapper) -> dict[str, Any]:
     """Sync active non-.MI STOXX600 companies from raw_global_stock_data.companies."""
     stock_cfg = cfg.get("global_stock") or {}
     if not stock_cfg.get("enabled", True):
@@ -223,8 +428,8 @@ def sync_global_stock_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict
         )
         source_rows = cur.fetchall()
 
-    upsert_rows: List[Tuple[Any, ...]] = []
-    active_codes: List[str] = []
+    upsert_rows: list[tuple[Any, ...]] = []
+    active_codes: list[str] = []
     for item in source_rows:
         cid = item["id"] if isinstance(item, Mapping) else item[0]
         ticker = str(item["ticker"] if isinstance(item, Mapping) else item[1]).strip()
@@ -259,7 +464,7 @@ def sync_global_stock_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict
     return {"domain": "global_stock", "synced": len(upsert_rows)}
 
 
-def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, Any]:
+def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> dict[str, Any]:
     """Auto-sync active crypto tokens from raw_crypto_data."""
     crypto_cfg = cfg.get("crypto") or {}
     if not crypto_cfg.get("enabled", True):
@@ -272,12 +477,20 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
 
     with db.cursor() as cur:
         if source_mode == "cmc_top30":
-            cur.execute("SELECT to_regproc('raw_crypto_data.cmc_top30_universe_as_of(timestamptz)') AS reg")
+            cur.execute(
+                "SELECT to_regproc('raw_crypto_data.cmc_top30_universe_as_of(timestamptz)') AS reg"
+            )
             reg_row = cur.fetchone()
             reg = reg_row["reg"] if isinstance(reg_row, Mapping) else reg_row[0]
             if reg is None:
-                LOG.warning("raw_crypto_data.cmc_top30_universe_as_of not found; skipping crypto sync")
-                return {"domain": "crypto", "synced": 0, "missing_source": "cmc_top30_universe_as_of"}
+                LOG.warning(
+                    "raw_crypto_data.cmc_top30_universe_as_of not found; skipping crypto sync"
+                )
+                return {
+                    "domain": "crypto",
+                    "synced": 0,
+                    "missing_source": "cmc_top30_universe_as_of",
+                }
             cur.execute(
                 """
                 SELECT symbol, name, cmc_id
@@ -292,7 +505,11 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
                 (
                     str(r["symbol"] if isinstance(r, Mapping) else r[0]).strip().upper(),
                     str((r["name"] if isinstance(r, Mapping) else r[1]) or "").strip(),
-                    {"schema": "raw_crypto_data", "source": "cmc_top30_universe_as_of", "cmc_id": r["cmc_id"] if isinstance(r, Mapping) else r[2]},
+                    {
+                        "schema": "raw_crypto_data",
+                        "source": "cmc_top30_universe_as_of",
+                        "cmc_id": r["cmc_id"] if isinstance(r, Mapping) else r[2],
+                    },
                 )
                 for r in source_rows
             ]
@@ -323,6 +540,7 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
                 """
             )
             source_rows = cur.fetchall()
+
             # Sort by marketcap descending and cap to configured limit
             def _mcap(row):
                 val = row["marketcap"] if isinstance(row, Mapping) else row[2]
@@ -330,6 +548,7 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
                     return float(val) if val is not None else -1.0
                 except (TypeError, ValueError):
                     return -1.0
+
             source_rows = sorted(source_rows, key=_mcap, reverse=True)[:limit]
             parsed = [
                 (
@@ -338,14 +557,16 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
                     {
                         "schema": "raw_crypto_data",
                         "table": table.split(".")[-1],
-                        "available_exchange": r["available_exchange"] if isinstance(r, Mapping) else r[3],
+                        "available_exchange": r["available_exchange"]
+                        if isinstance(r, Mapping)
+                        else r[3],
                     },
                 )
                 for r in source_rows
             ]
 
-    upsert_rows: List[Tuple[Any, ...]] = []
-    active_codes: List[str] = []
+    upsert_rows: list[tuple[Any, ...]] = []
+    active_codes: list[str] = []
     for sym, name, ext_ref in parsed:
         if not sym:
             continue
@@ -370,20 +591,22 @@ def sync_crypto_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Dict[str, 
     return {"domain": "crypto", "synced": len(upsert_rows)}
 
 
-def sync_static_domain_entities(db, cfg: Mapping[str, Any], json_wrapper) -> List[Dict[str, Any]]:
+def sync_static_domain_entities(db, cfg: Mapping[str, Any], json_wrapper) -> list[dict[str, Any]]:
     """Sync static YAML-configured domains such as electricity or macro."""
     static_domains = cfg.get("static_domains") or {}
-    results: List[Dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
     for domain, domain_cfg in static_domains.items():
         if not isinstance(domain_cfg, Mapping) or not domain_cfg.get("enabled", True):
             continue
         items = domain_cfg.get("entities") or []
-        upsert_rows: List[Tuple[Any, ...]] = []
-        active_codes: List[str] = []
+        upsert_rows: list[tuple[Any, ...]] = []
+        active_codes: list[str] = []
         for item in items:
             code = str(item["code"]).strip()
             name = str(item["name"]).strip()
-            entity_type = str(item.get("entity_type", domain_cfg.get("default_entity_type", "topic"))).strip()
+            entity_type = str(
+                item.get("entity_type", domain_cfg.get("default_entity_type", "topic"))
+            ).strip()
             raw_aliases = item.get("aliases") or [name]
             aliases = []
             for alias in raw_aliases:
@@ -412,14 +635,14 @@ def sync_static_domain_entities(db, cfg: Mapping[str, Any], json_wrapper) -> Lis
 
 def _build_trie_regex(words: Sequence[str]) -> str:
     """Compile a list of lowercase aliases into a longest-match prefix-trie regex."""
-    root: Dict[str, Any] = {}
+    root: dict[str, Any] = {}
     for word in words:
         node = root
         for ch in word:
             node = node.setdefault(ch, {})
         node[""] = True
 
-    def _emit(node: Dict[str, Any]) -> str:
+    def _emit(node: dict[str, Any]) -> str:
         has_end = "" in node
         children = [(k, v) for k, v in node.items() if k != ""]
         if not children:
@@ -437,7 +660,7 @@ class AliasMatcher:
     """Fast compiled word-boundary matcher across all active entities in a domain."""
 
     def __init__(self, entities: Sequence[Mapping[str, Any]]):
-        alias_to_entities: Dict[str, List[Tuple[int, str]]] = {}
+        alias_to_entities: dict[str, list[tuple[int, str]]] = {}
         for entity in entities:
             eid = int(entity["id"])
             for alias in entity.get("aliases") or ():
@@ -450,18 +673,20 @@ class AliasMatcher:
         ordered_aliases = sorted(alias_to_entities.keys(), key=len, reverse=True)
         self._alias_to_entities = alias_to_entities
         if ordered_aliases:
-            pattern = r"(?<![A-Za-z0-9])(" + _build_trie_regex(ordered_aliases) + r")(?![A-Za-z0-9])"
+            pattern = (
+                r"(?<![A-Za-z0-9])(" + _build_trie_regex(ordered_aliases) + r")(?![A-Za-z0-9])"
+            )
             self._regex = re.compile(pattern, re.IGNORECASE)
         else:
             self._regex = None
 
-    def match_text(self, *texts: str) -> Dict[int, List[str]]:
+    def match_text(self, *texts: str) -> dict[int, list[str]]:
         if self._regex is None:
             return {}
         combined = " \n ".join(t for t in texts if t)
         if not combined:
             return {}
-        matched: Dict[int, List[str]] = {}
+        matched: dict[int, list[str]] = {}
         for hit in self._regex.finditer(combined):
             key = re.sub(r"\s+", " ", hit.group(1).strip()).lower()
             for eid, canonical_alias in self._alias_to_entities.get(key, ()):

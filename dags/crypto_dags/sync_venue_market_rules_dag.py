@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Optional, Tuple
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import ccxt
 from airflow import DAG
@@ -10,8 +11,8 @@ from airflow.decorators import task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from psycopg2.extras import Json, execute_values
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.venue_market_rules import (
+from plugins.common.config import load_yaml_config
+from plugins.crypto.venue_market_rules import (
     build_snapshot_record,
     build_venue_targets,
     normalize_quote,
@@ -31,22 +32,15 @@ FALLBACK_QUOTE = normalize_quote(API_CFG.get("fallback_quote", "USDC"))
 POOL_NAME = API_CFG.get("pool_name", "ccxt_ohlcv_pool")
 TASK_CONCURRENCY = int(API_CFG.get("task_concurrency", 5))
 TIMEOUT_MS = int(API_CFG.get("timeout_ms", 60000))
-MARKET_OVERRIDES: Mapping[str, Mapping[str, str]] = API_CFG.get(
-    "market_symbol_overrides", {}
-)
+MARKET_OVERRIDES: Mapping[str, Mapping[str, str]] = API_CFG.get("market_symbol_overrides", {})
 
 logger = logging.getLogger("sync_crypto_venue_market_rules_dag")
-if not logger.handlers:
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
 
 
-def load_metadata_rows(conn) -> List[Tuple[Any, Any]]:
+def load_metadata_rows(conn) -> list[tuple[Any, Any]]:
     sql = f"""
     SELECT symbol, available_exchange
-    FROM {DB_CFG['metadata_table']}
+    FROM {DB_CFG["metadata_table"]}
     WHERE available_exchange IS NOT NULL
       AND BTRIM(available_exchange) <> ''
     """
@@ -55,17 +49,15 @@ def load_metadata_rows(conn) -> List[Tuple[Any, Any]]:
         return cursor.fetchall()
 
 
-def _market_override(venue: str, asset_symbol: str) -> Optional[str]:
+def _market_override(venue: str, asset_symbol: str) -> str | None:
     venue_overrides = MARKET_OVERRIDES.get(venue, {})
     if not isinstance(venue_overrides, Mapping):
-        raise ValueError(
-            "market_symbol_overrides must map each venue to an asset-symbol mapping"
-        )
+        raise ValueError("market_symbol_overrides must map each venue to an asset-symbol mapping")
     value = venue_overrides.get(asset_symbol)
     return str(value).strip() if value else None
 
 
-def fetch_venue_markets(venue: str) -> Tuple[Mapping[str, Mapping[str, Any]], Any]:
+def fetch_venue_markets(venue: str) -> tuple[Mapping[str, Mapping[str, Any]], Any]:
     exchange_class = getattr(ccxt, venue, None)
     if exchange_class is None:
         raise ValueError(f"Exchange {venue} is not available in installed CCXT")
@@ -80,7 +72,7 @@ def fetch_venue_markets(venue: str) -> Tuple[Mapping[str, Mapping[str, Any]], An
             close()
 
 
-def upsert_snapshots(conn, records: List[Dict[str, Any]]) -> int:
+def upsert_snapshots(conn, records: list[dict[str, Any]]) -> int:
     if not records:
         return 0
 
@@ -119,16 +111,16 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval=SCHEDULE,
-    start_date=datetime(2024, 1, 1),
+    schedule=SCHEDULE,
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
-    concurrency=TASK_CONCURRENCY,
+    max_active_tasks=TASK_CONCURRENCY,
     max_active_runs=1,
     tags=["crypto", "ccxt", "metadata", "venue", "market-rules"],
 ) as dag:
 
     @task(task_id="get_venue_targets")
-    def get_venue_targets(dag_run=None) -> List[Dict[str, Any]]:
+    def get_venue_targets(dag_run=None) -> list[dict[str, Any]]:
         conf = dict(dag_run.conf or {}) if dag_run and dag_run.conf else {}
         selected_venues = parse_selection(conf.get("venues"))
         selected_symbols = parse_selection(conf.get("symbols"), upper=True)
@@ -154,13 +146,13 @@ with DAG(
         return targets
 
     @task(task_id="snapshot_venue", pool=POOL_NAME)
-    def snapshot_venue(target: Dict[str, Any]) -> Dict[str, Any]:
+    def snapshot_venue(target: dict[str, Any]) -> dict[str, Any]:
         venue = str(target["venue"])
         asset_symbols = [str(symbol).upper() for symbol in target["asset_symbols"]]
         markets, precision_mode = fetch_venue_markets(venue)
-        captured_at = datetime.now(timezone.utc).date()
+        captured_at = datetime.now(UTC).date()
 
-        records: List[Dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
         unresolved_markets = []
         for asset_symbol in asset_symbols:
             market, resolved_quote, missing_reason = resolve_market_with_fallback(
@@ -172,8 +164,7 @@ with DAG(
             )
             if market is None:
                 unresolved_markets.append(
-                    f"{asset_symbol}/{QUOTE} or {asset_symbol}/{FALLBACK_QUOTE}: "
-                    f"{missing_reason}"
+                    f"{asset_symbol}/{QUOTE} or {asset_symbol}/{FALLBACK_QUOTE}: {missing_reason}"
                 )
                 continue
             records.append(

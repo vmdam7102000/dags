@@ -1,9 +1,9 @@
-# dags/global_stock_dags/publish_stoxx600_session_snapshot_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Tuple
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from airflow import DAG
@@ -13,6 +13,7 @@ from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.timetables.interval import CronDataIntervalTimetable
 
+from plugins.common.config import load_yaml_config
 from plugins.stoxx600.publisher import (
     PROFILE_SUFFIX,
     build_from_airflow,
@@ -25,7 +26,8 @@ from plugins.stoxx600.trading_calendar import (
     next_master_run_day,
     previous_master_run_day,
 )
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("global_stock_configs/stoxx600_session_snapshot.yml")[
     "stoxx600_session_snapshot"
@@ -53,18 +55,23 @@ def _to_paris_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         if value.tzinfo is None:
             utc_dt = datetime(
-                value.year, value.month, value.day,
-                value.hour, value.minute, value.second, value.microsecond,
-                tzinfo=timezone.utc,
+                value.year,
+                value.month,
+                value.day,
+                value.hour,
+                value.minute,
+                value.second,
+                value.microsecond,
+                tzinfo=UTC,
             )
         else:
-            utc_dt = datetime.fromtimestamp(value.timestamp(), tz=timezone.utc)
+            utc_dt = datetime.fromtimestamp(value.timestamp(), tz=UTC)
     else:
         text = str(value).strip()
         if text.endswith("Z"):
             text = text[:-1] + "+00:00"
         parsed = datetime.fromisoformat(text)
-        utc_dt = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        utc_dt = parsed.astimezone(UTC) if parsed.tzinfo else parsed.replace(tzinfo=UTC)
     return utc_dt.astimezone(ZoneInfo(SCHEDULE_TZ))
 
 
@@ -85,7 +92,7 @@ def _resolve_session_dates(
     profile: str,
     conf: Mapping[str, Any],
     context: Mapping[str, Any],
-) -> Tuple[str, str]:
+) -> tuple[str, str]:
     """Resolve (signal_date, trade_date) from dag_run.conf or Europe/Paris run date."""
     if profile not in PROFILE_SUFFIX:
         raise ValueError(
@@ -111,9 +118,7 @@ def _resolve_session_dates(
     else:
         reference_dt = context.get("data_interval_end") or context["logical_date"]
     paris_day = _to_paris_datetime(reference_dt).date()
-    trade_day = (
-        date.fromisoformat(str(conf["trade_date"])) if conf.get("trade_date") else paris_day
-    )
+    trade_day = date.fromisoformat(str(conf["trade_date"])) if conf.get("trade_date") else paris_day
     signal_day = (
         trade_day
         if profile == "aggressive"
@@ -122,11 +127,15 @@ def _resolve_session_dates(
     return signal_day.isoformat(), trade_day.isoformat()
 
 
-def _resolve_backends(conf: Mapping[str, Any]) -> List[str]:
-    requested = str(
-        conf.get("source_backend")
-        or CONFIG.get("default_source_backend", "raw_global_stock_data")
-    ).strip().lower()
+def _resolve_backends(conf: Mapping[str, Any]) -> list[str]:
+    requested = (
+        str(
+            conf.get("source_backend")
+            or CONFIG.get("default_source_backend", "raw_global_stock_data")
+        )
+        .strip()
+        .lower()
+    )
     if requested == "all":
         return ["raw_global_stock_data", "news_intelligence"]
     if requested in {"marketaux", "raw_global_stock_data"}:
@@ -139,7 +148,7 @@ def _resolve_backends(conf: Mapping[str, Any]) -> List[str]:
 def _resolve_models_for_backend(
     source_backend: str,
     conf: Mapping[str, Any],
-) -> List[Tuple[str, str]]:
+) -> list[tuple[str, str]]:
     """Resolve [(model_key, model_name)] for one source backend."""
     req_key = conf.get("model_key")
     req_name = conf.get("model_name")
@@ -162,7 +171,7 @@ def _resolve_models_for_backend(
             ]
             default_map = dict(var_pairs)
 
-    pairs: List[Tuple[str, str]] = []
+    pairs: list[tuple[str, str]] = []
     for model_key, model_name in default_map.items():
         if req_key and model_key != str(req_key):
             continue
@@ -175,11 +184,7 @@ def _resolve_models_for_backend(
 
 
 SCHEDULE_EXPR = CONFIG.get("schedule")
-SCHEDULE = (
-    CronDataIntervalTimetable(SCHEDULE_EXPR, timezone=SCHEDULE_TZ)
-    if SCHEDULE_EXPR
-    else None
-)
+SCHEDULE = CronDataIntervalTimetable(SCHEDULE_EXPR, timezone=SCHEDULE_TZ) if SCHEDULE_EXPR else None
 
 
 with DAG(
@@ -195,7 +200,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=SCHEDULE,
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -203,14 +208,18 @@ with DAG(
 ) as dag:
 
     @task
-    def publish_session_snapshot() -> Dict[str, Any]:
+    def publish_session_snapshot() -> dict[str, Any]:
         context = get_current_context()
         dag_run = context["dag_run"]
         conf = (dag_run.conf or {}) if dag_run else {}
         profile = _resolve_profile(conf, context)
         signal_date, trade_date = _resolve_session_dates(profile, conf, context)
-        if not conf.get("trade_date") and not conf.get("signal_date") and not is_master_run_day(date.fromisoformat(trade_date)):
-            logging.info(
+        if (
+            not conf.get("trade_date")
+            and not conf.get("signal_date")
+            and not is_master_run_day(date.fromisoformat(trade_date))
+        ):
+            LOG.info(
                 "Skipping STOXX600 snapshot publish on non-trading holiday trade_date=%s (profile=%s)",
                 trade_date,
                 profile,
@@ -230,7 +239,7 @@ with DAG(
 
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
-        published: List[Dict[str, Any]] = []
+        published: list[dict[str, Any]] = []
         try:
             with conn.cursor() as cursor:
                 cursor.execute("SET TIME ZONE 'UTC'")
@@ -301,7 +310,7 @@ with DAG(
             "published_count": len(published),
             "sessions": published,
         }
-        logging.info("Published STOXX600 session snapshots: %s", summary)
+        LOG.info("Published STOXX600 session snapshots: %s", summary)
         return summary
 
     publish_session_snapshot()

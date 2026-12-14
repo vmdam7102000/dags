@@ -1,19 +1,26 @@
 """CCXT OHLCV presence checks. No Airflow or exchange API dependency."""
+
 from __future__ import annotations
 
 import json
 import logging
 import re
 import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import Any
 
+from plugins.crypto.ohlcv_sync import load_ohlcv_pairs
 from plugins.data_alerts.formatting import build_messages
 from plugins.data_alerts.state import (
-    CheckResult, deliver_messages, load_states, store_results,
+    CheckResult,
+    deliver_messages,
+    load_states,
+    store_results,
 )
-from plugins.utils.ohlcv_sync import load_ohlcv_pairs
+
+LOG = logging.getLogger(__name__)
 
 CHECK_ID = "ccxt_ohlcv"
 RAW_STEP_MS = 180_000
@@ -56,7 +63,9 @@ class MonitorConfig:
         if not 1024 <= self.max_chars <= 3500:
             raise ValueError("max_chars must be between 1024 and 3500")
         if self.reminder_cooldown_hours < 0 or self.inter_message_delay_seconds < 0:
-            raise ValueError("reminder_cooldown_hours and inter_message_delay_seconds must be non-negative")
+            raise ValueError(
+                "reminder_cooldown_hours and inter_message_delay_seconds must be non-negative"
+            )
         if self.max_messages is not None and self.max_messages < 1:
             raise ValueError("max_messages must be at least 1")
 
@@ -103,7 +112,15 @@ def first_raw_timestamp(conn, table: str, symbol: str, exchange: str, closed_end
         return int(row[0]) if row else None
 
 
-def query_gaps(conn, dataset: Dataset, symbol: str, exchange: str, start_ms: int, end_ms: int, sample_limit: int = 5):
+def query_gaps(
+    conn,
+    dataset: Dataset,
+    symbol: str,
+    exchange: str,
+    start_ms: int,
+    end_ms: int,
+    sample_limit: int = 5,
+):
     """Scan timestamps once; a second indexed tail lookup closes the last gap.
 
     Only gap summaries leave Postgres, never the full history or an expected
@@ -171,23 +188,37 @@ def check_pair(
     check_id: str = CHECK_ID,
     lookback_days: int | None = None,
 ):
-    details = {"timeframe": dataset.timeframe, "symbol": symbol, "exchange": exchange,
-               "baseline_ms": baseline_ms, "missing_count": None, "gaps": []}
+    details = {
+        "timeframe": dataset.timeframe,
+        "symbol": symbol,
+        "exchange": exchange,
+        "baseline_ms": baseline_ms,
+        "missing_count": None,
+        "gaps": [],
+    }
     if baseline_ms is None:
         status = "missing" if dataset.timeframe == "3m" else "pending"
         details["reason"] = "NO_DATA" if status == "missing" else "NEEDS_RAW_BASELINE"
     else:
         start, end = expected_window(baseline_ms, dataset, checked_at, lookback_days=lookback_days)
-        details.update(start_ms=start, end_ms=end, expected_count=max(0, (end - start) // dataset.step_ms))
+        details.update(
+            start_ms=start, end_ms=end, expected_count=max(0, (end - start) // dataset.step_ms)
+        )
         if end <= start:
             status = "pending"
             details.update(reason="NOT_DUE", missing_count=0)
         else:
             count, gaps = query_gaps(conn, dataset, symbol, exchange, start, end, sample_limit)
             status = "missing" if count else "ok"
-            reason = "NO_DATA" if count == details["expected_count"] else ("GAPS" if count else "COMPLETE")
+            reason = (
+                "NO_DATA"
+                if count == details["expected_count"]
+                else ("GAPS" if count else "COMPLETE")
+            )
             details.update(reason=reason, missing_count=count, gaps=gaps)
-    return CheckResult(check_id, dataset.table, entity_key(symbol, exchange), status, checked_at, details)
+    return CheckResult(
+        check_id, dataset.table, entity_key(symbol, exchange), status, checked_at, details
+    )
 
 
 def _begin_read_tx(conn, *, query_timeout_seconds: int, read_only: bool) -> None:
@@ -223,7 +254,7 @@ def run_monitor(
     ):
         raise ValueError("Monitor requires the 3m USDT ingest configuration")
     cfg = replace(config, **overrides) if config is not None else MonitorConfig(**overrides)
-    checked_at = checked_at or datetime.now(timezone.utc)
+    checked_at = checked_at or datetime.now(UTC)
     if checked_at.tzinfo is None:
         raise ValueError("checked_at must be timezone-aware")
     started = time.monotonic()
@@ -231,10 +262,14 @@ def run_monitor(
     try:
         _begin_read_tx(conn, query_timeout_seconds=cfg.query_timeout_seconds, read_only=dry_run)
         previous = load_states(conn, cfg.check_id, allow_missing=dry_run)
-        pairs = load_ohlcv_pairs(conn, ingest_config["db"], ingest_config["api"].get("exclude_symbols", []))
+        pairs = load_ohlcv_pairs(
+            conn, ingest_config["db"], ingest_config["api"].get("exclude_symbols", [])
+        )
         conn.rollback()
         if not pairs:
-            raise RuntimeError("No ingest pairs found; refusing to publish an empty successful scan")
+            raise RuntimeError(
+                "No ingest pairs found; refusing to publish an empty successful scan"
+            )
         baselines = {}
         for state in previous.values():
             baseline = state["details"].get("baseline_ms")
@@ -246,10 +281,12 @@ def run_monitor(
         closed_end = int(checked_at.timestamp() * 1000) // RAW_STEP_MS * RAW_STEP_MS
         for offset in range(0, len(pairs), cfg.batch_size):
             _begin_read_tx(conn, query_timeout_seconds=cfg.query_timeout_seconds, read_only=dry_run)
-            for symbol, exchange in pairs[offset:offset + cfg.batch_size]:
+            for symbol, exchange in pairs[offset : offset + cfg.batch_size]:
                 key = entity_key(symbol, exchange)
                 observed = first_raw_timestamp(conn, raw_table, symbol, exchange, closed_end)
-                candidates = [value for value in (observed, baselines.get(key)) if value is not None]
+                candidates = [
+                    value for value in (observed, baselines.get(key)) if value is not None
+                ]
                 baseline = min(candidates) if candidates else None
                 for dataset in datasets:
                     results.append(
@@ -266,7 +303,11 @@ def run_monitor(
                         )
                     )
             conn.rollback()
-            logging.info("CCXT scan: %s/%s pairs checked", min(offset + cfg.batch_size, len(pairs)), len(pairs))
+            LOG.info(
+                "CCXT scan: %s/%s pairs checked",
+                min(offset + cfg.batch_size, len(pairs)),
+                len(pairs),
+            )
         messages = build_messages(
             results,
             previous,
@@ -290,7 +331,7 @@ def run_monitor(
         }
         if dry_run:
             for message, _ in messages:
-                logging.info("[DRY RUN] %s", message)
+                LOG.info("[DRY RUN] %s", message)
             conn.rollback()
         else:
             if messages and send is None:
@@ -300,7 +341,9 @@ def run_monitor(
                     "SELECT set_config('statement_timeout', %s, true)",
                     (f"{cfg.query_timeout_seconds}s",),
                 )
-            store_results(conn, results, check_id=cfg.check_id, datasets=[d.table for d in datasets])
+            store_results(
+                conn, results, check_id=cfg.check_id, datasets=[d.table for d in datasets]
+            )
             deliver_messages(
                 conn,
                 messages,
@@ -309,7 +352,7 @@ def run_monitor(
                 inter_message_delay_seconds=cfg.inter_message_delay_seconds,
             )
         summary["duration_seconds"] = round(time.monotonic() - started, 3)
-        logging.info("CCXT monitor result: %s", json.dumps(summary))
+        LOG.info("CCXT monitor result: %s", json.dumps(summary))
         return summary
     except Exception:
         conn.rollback()

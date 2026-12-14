@@ -1,8 +1,10 @@
 """Small Bot API client. Never expose token-bearing URLs in errors or logs."""
+
 from __future__ import annotations
 
+import contextlib
 import time
-from typing import Callable
+from collections.abc import Callable
 
 import requests
 
@@ -13,8 +15,14 @@ class TelegramError(RuntimeError):
 
 class TelegramSender:
     def __init__(
-        self, token: str, chat_id: str, *, timeout: float = 10,
-        attempts: int = 3, session=None, sleep: Callable = time.sleep,
+        self,
+        token: str,
+        chat_id: str,
+        *,
+        timeout: float = 10,
+        attempts: int = 3,
+        session=None,
+        sleep: Callable = time.sleep,
     ):
         if not token or not str(chat_id).strip():
             raise ValueError("Telegram bot token and chat ID are required")
@@ -44,11 +52,12 @@ class TelegramSender:
             raise ValueError("Telegram messages must contain 1–3500 UTF-16 units")
         error = "Telegram request failed"
         for attempt in range(self._attempts):
-            delay = 2 ** attempt
+            delay = 2**attempt
             retryable = True
             try:
                 response = self._session.post(
-                    self._url, json={"chat_id": self._chat_id, "text": text},
+                    self._url,
+                    json={"chat_id": self._chat_id, "text": text},
                     timeout=self._timeout,
                 )
                 status = response.status_code
@@ -59,7 +68,11 @@ class TelegramSender:
                 if 200 <= status < 300 and isinstance(payload, dict) and payload.get("ok") is True:
                     return
                 try:
-                    code = int(payload.get("error_code", status)) if isinstance(payload, dict) else status
+                    code = (
+                        int(payload.get("error_code", status))
+                        if isinstance(payload, dict)
+                        else status
+                    )
                 except (TypeError, ValueError):
                     code = status
                 safe_desc = ""
@@ -70,10 +83,8 @@ class TelegramSender:
                 retryable = status == 429 or status >= 500 or code == 429 or code >= 500
                 if code == 429 or status == 429:
                     parameters = payload.get("parameters", {}) if isinstance(payload, dict) else {}
-                    try:
+                    with contextlib.suppress(TypeError, ValueError):
                         delay = max(delay, float(parameters.get("retry_after", delay)))
-                    except (TypeError, ValueError):
-                        pass
             except requests.RequestException as exc:
                 # requests exceptions contain the full URL, including the bot token.
                 error = f"Telegram transport failed ({type(exc).__name__})"

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from hashlib import sha256
 import json
 import logging
 import math
-from typing import Any, Dict, Mapping, Sequence
+from collections.abc import Mapping, Sequence
+from hashlib import sha256
+from typing import Any
 
 import httpx
 
@@ -56,12 +57,14 @@ def build_chat_input_hash(
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
-def _build_prompt(entity_name: str, entity_code: str, domain: str, articles: Sequence[Mapping[str, Any]]) -> str:
+def _build_prompt(
+    entity_name: str, entity_code: str, domain: str, articles: Sequence[Mapping[str, Any]]
+) -> str:
     lines = [
         f"You are a financial and market news sentiment evaluator for domain '{domain}'.",
         f"Target entity: {entity_name} ({entity_code}).",
         "Evaluate each article below strictly for its direct impact on the target entity.",
-        "Return ONLY valid JSON: {\"results\": [{\"article_id\": <int>, \"is_relevant\": <bool>, \"sentiment_score\": <float 0-100 or null>}]}.",
+        'Return ONLY valid JSON: {"results": [{"article_id": <int>, "is_relevant": <bool>, "sentiment_score": <float 0-100 or null>}]}.',
         "Rules: 0 = extremely negative, 50 = neutral, 100 = extremely positive. If not relevant to the target entity, set is_relevant=false and sentiment_score=null.",
         "",
         "Articles:",
@@ -73,7 +76,7 @@ def _build_prompt(entity_name: str, entity_code: str, domain: str, articles: Seq
     return "\n".join(lines)
 
 
-def _extract_json_object(content: str) -> Dict[str, Any]:
+def _extract_json_object(content: str) -> dict[str, Any]:
     text = (content or "").strip()
     if text.startswith("```"):
         text = text.strip("`")
@@ -98,7 +101,7 @@ def score_chat_batch(
     api_key: str,
     transport=None,
     client: httpx.Client | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Score a batch of articles for one entity via OpenRouter Chat Completions."""
     model_name = str(model_cfg["model_name"])
     api_url = str(api_cfg.get("api_url", "https://openrouter.ai/api/v1/chat/completions"))
@@ -107,7 +110,7 @@ def score_chat_batch(
     positive_threshold = float(api_cfg.get("positive_threshold", 60.0))
     negative_threshold = float(api_cfg.get("negative_threshold", 40.0))
 
-    body: Dict[str, Any] = {
+    body: dict[str, Any] = {
         "model": model_name,
         "messages": [
             {
@@ -166,7 +169,7 @@ def score_chat_batch(
     if not isinstance(raw_results, list):
         raise ValueError("Missing 'results' list in chat response")
 
-    by_id: Dict[int, Dict[str, Any]] = {}
+    by_id: dict[int, dict[str, Any]] = {}
     for entry in raw_results:
         if not isinstance(entry, Mapping) or "article_id" not in entry:
             continue

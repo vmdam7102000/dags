@@ -3,18 +3,18 @@
 Quick calendar validation/visibility utility.
 
 Usage:
-  python -m paper_trading.calendars.validate_calendar --start-year 2025 --end-year 2030
+  python -m plugins.stoxx600.calendars.validate_calendar --start-year 2025 --end-year 2030
 """
 
 from __future__ import annotations
 
 import argparse
 
-from paper_trading.trading_calendar import (
+from plugins.stoxx600.trading_calendar import (
     available_calendar_keys,
-    is_trading_day,
     get_master_run_policy,
     is_master_run_day,
+    is_trading_day,
 )
 
 
@@ -29,7 +29,9 @@ def main():
     print(f"Range: {args.start_year}..{args.end_year}")
     pol = get_master_run_policy()
     print(f"Master run policy: {pol}")
-    print(f"Sample master-run day check {args.start_year}-12-24: {is_master_run_day(f'{args.start_year}-12-24', policy=pol)}")
+    print(
+        f"Sample master-run day check {args.start_year}-12-24: {is_master_run_day(f'{args.start_year}-12-24', policy=pol)}"
+    )
     print("-" * 72)
 
     for y in range(args.start_year, args.end_year + 1):
@@ -45,6 +47,7 @@ def main():
                         continue
                     try:
                         import pandas as pd
+
                         ts = pd.Timestamp(day)
                     except Exception:
                         continue

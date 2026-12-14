@@ -1,24 +1,25 @@
-# dags/news_intelligence_dags/evaluate_news_chat_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.models import Variable
 from airflow.operators.python import get_current_context
 
+from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("news_intelligence_configs/chat_scoring.yml")["chat_scoring"]
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _run_chat_model(model_key: str) -> Dict[str, Any]:
+def _run_chat_model(model_key: str) -> dict[str, Any]:
     context = get_current_context()
     dag_run = context["dag_run"]
     conf = (dag_run.conf or {}) if dag_run else {}
@@ -38,7 +39,7 @@ def _run_chat_model(model_key: str) -> Dict[str, Any]:
         api_key=api_key,
         max_workers=int(max_workers) if max_workers is not None else None,
     )
-    logging.info("Chat sentiment scoring result (%s): %s", model_key, result)
+    LOG.info("Chat sentiment scoring result (%s): %s", model_key, result)
     return result
 
 
@@ -55,7 +56,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=CONFIG.get("schedule"),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -63,11 +64,11 @@ with DAG(
 ) as dag:
 
     @task
-    def score_gdelt_gemini() -> Dict[str, Any]:
+    def score_gdelt_gemini() -> dict[str, Any]:
         return _run_chat_model("gdelt_gemini")
 
     @task
-    def score_gdelt_gpt() -> Dict[str, Any]:
+    def score_gdelt_gpt() -> dict[str, Any]:
         return _run_chat_model("gdelt_gpt")
 
     score_gdelt_gemini()

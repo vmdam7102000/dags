@@ -1,17 +1,17 @@
 """Factory for the seven scheduled crypto OHLCV aggregation DAGs (15m through 7d)."""
+
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Dict, Optional
+from datetime import UTC, datetime, timedelta
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.ohlcv_aggregate import (
+from plugins.common.config import load_yaml_config
+from plugins.crypto.ohlcv_aggregate import (
     aggregate_ohlcv_window,
     aggregation_window,
     parse_conf_dt,
@@ -35,7 +35,7 @@ def make_aggregate_ohlcv_dag(
     *,
     default_schedule: str,
     default_lookback_days: int,
-    default_batch_days: Optional[int],
+    default_batch_days: int | None,
     default_bucket_minutes: int,
     default_timeout_minutes: int = 30,
 ) -> DAG:
@@ -63,15 +63,15 @@ def make_aggregate_ohlcv_dag(
             "retry_delay": timedelta(minutes=5),
             "execution_timeout": timedelta(minutes=timeout_minutes),
         },
-        schedule_interval=schedule,
-        start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        schedule=schedule,
+        start_date=datetime(2024, 1, 1, tzinfo=UTC),
         catchup=False,
         max_active_runs=1,
         tags=["crypto", "ohlcv", "aggregation"],
     ) as dag:
 
         @task
-        def aggregate() -> Dict[str, int]:
+        def aggregate() -> dict[str, int]:
             context = get_current_context()
             dag_run = context.get("dag_run")
             conf = dict(dag_run.conf or {}) if dag_run and dag_run.conf else {}
@@ -120,16 +120,16 @@ def make_aggregate_ohlcv_dag(
                     logger.info(
                         "Aggregated %s rows for window %s - %s",
                         inserted,
-                        datetime.fromtimestamp(window_start / 1000, tz=timezone.utc),
-                        datetime.fromtimestamp(window_end / 1000, tz=timezone.utc),
+                        datetime.fromtimestamp(window_start / 1000, tz=UTC),
+                        datetime.fromtimestamp(window_end / 1000, tz=UTC),
                     )
                     window_start = window_end
 
                 logger.info(
                     "Total aggregated rows: %s for range %s - %s",
                     total_inserted,
-                    datetime.fromtimestamp(start_ts_ms / 1000, tz=timezone.utc),
-                    datetime.fromtimestamp(end_ts_ms / 1000, tz=timezone.utc),
+                    datetime.fromtimestamp(start_ts_ms / 1000, tz=UTC),
+                    datetime.fromtimestamp(end_ts_ms / 1000, tz=UTC),
                 )
                 return {"inserted": total_inserted}
             finally:

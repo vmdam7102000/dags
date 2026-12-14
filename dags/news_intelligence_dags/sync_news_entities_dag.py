@@ -1,17 +1,18 @@
-# dags/news_intelligence_dags/sync_news_entities_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.timetables.interval import CronDataIntervalTimetable
 
+from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("news_intelligence_configs/entities.yml")["news_entities"]
 ROOT = Path(__file__).resolve().parents[2]
@@ -31,7 +32,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=CronDataIntervalTimetable(CONFIG["schedule"], timezone=SCHEDULE_TZ),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -39,7 +40,7 @@ with DAG(
 ) as dag:
 
     @task
-    def sync_entities() -> Dict[str, Any]:
+    def sync_entities() -> dict[str, Any]:
         result = run_news_worker(
             "sync_entities",
             postgres_conn_id=CONFIG["postgres_conn_id"],
@@ -47,7 +48,7 @@ with DAG(
             repo_root=ROOT,
             config=CONFIG,
         )
-        logging.info("Synced news_intelligence.entities: %s", result)
+        LOG.info("Synced news_intelligence.entities: %s", result)
         return result
 
     sync_entities()

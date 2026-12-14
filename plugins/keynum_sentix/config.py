@@ -1,9 +1,11 @@
 """Typed configuration for the Airflow-native Sentix/Romeo pipeline."""
+
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any, Mapping
+from typing import Any
 from urllib.parse import urljoin
 
 
@@ -40,7 +42,7 @@ class Settings:
     unchanged_sentiment_weeks: int = 3
 
     @classmethod
-    def from_config(cls, config: Mapping[str, Any]) -> "Settings":
+    def from_config(cls, config: Mapping[str, Any]) -> Settings:
         db = config["db"]
         load = config.get("load", {})
         health = config.get("health", {})
@@ -60,16 +62,12 @@ class Settings:
             backfill_start_date=str(load.get("backfill_start_date", "2000-01-01")),
             batch_size=int(load.get("batch_size", 5_000)),
             minimum_codes=int(health.get("minimum_codes", 700)),
-            minimum_code_retention_ratio=float(
-                health.get("minimum_code_retention_ratio", 0.95)
-            ),
+            minimum_code_retention_ratio=float(health.get("minimum_code_retention_ratio", 0.95)),
             stale_after_days=int(health.get("stale_after_days", 10)),
-            unchanged_sentiment_weeks=int(
-                health.get("unchanged_sentiment_weeks", 3)
-            ),
+            unchanged_sentiment_weeks=int(health.get("unchanged_sentiment_weeks", 3)),
         )
 
-    def with_api_url(self, api_url: str) -> "Settings":
+    def with_api_url(self, api_url: str) -> Settings:
         return replace(self, api_url=api_url)
 
     def parsed_backfill_start_date(self) -> date:
@@ -83,9 +81,7 @@ def credentials_and_url_from_connection(
     """Build vendor credentials without importing Airflow into testable modules."""
     token = (connection.extra_dejson or {}).get("token")
     if not connection.login or not connection.password or not token:
-        raise ConfigError(
-            "Airflow connection requires login, password, and extra.token"
-        )
+        raise ConfigError("Airflow connection requires login, password, and extra.token")
     host = (connection.host or "").strip()
     if not host:
         raise ConfigError("Airflow connection host is required")
@@ -96,4 +92,3 @@ def credentials_and_url_from_connection(
         SentixCredentials(connection.login, connection.password, str(token)),
         urljoin(host.rstrip("/") + "/", endpoint.lstrip("/")),
     )
-

@@ -31,6 +31,7 @@ The endpoint returns HTTP 200 for authentication failures as well, with an error
 message in the body instead of CSV, so `parse_response` validates the header
 rather than trusting the status code.
 """
+
 from __future__ import annotations
 
 import logging
@@ -78,16 +79,12 @@ def fetch_csv(
     log.info("Requesting Sentix data from %s", start)
     http = session or requests
     try:
-        response = http.post(
-            settings.api_url, data=payload, timeout=settings.api_timeout_seconds
-        )
+        response = http.post(settings.api_url, data=payload, timeout=settings.api_timeout_seconds)
     except requests.RequestException as exc:
         raise SentixApiError(f"Sentix request failed: {exc}") from exc
 
     if response.status_code != 200:
-        raise SentixApiError(
-            f"Sentix returned HTTP {response.status_code}: {response.text[:500]}"
-        )
+        raise SentixApiError(f"Sentix returned HTTP {response.status_code}: {response.text[:500]}")
 
     log.info("Received %d bytes", len(response.text))
     return response.text

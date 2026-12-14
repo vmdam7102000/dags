@@ -1,10 +1,10 @@
-# dags/news_intelligence_dags/sync_gdelt_news_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Mapping, Tuple
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
@@ -12,8 +12,10 @@ from airflow.operators.python import get_current_context
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.timetables.interval import CronDataIntervalTimetable
 
+from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("news_intelligence_configs/gdelt_ingest.yml")["gdelt_ingest"]
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,21 +27,28 @@ def _to_utc_datetime(value: Any) -> datetime:
     if isinstance(value, datetime):
         if value.tzinfo is None:
             return datetime(
-                value.year, value.month, value.day,
-                value.hour, value.minute, value.second, value.microsecond,
-                tzinfo=timezone.utc,
+                value.year,
+                value.month,
+                value.day,
+                value.hour,
+                value.minute,
+                value.second,
+                value.microsecond,
+                tzinfo=UTC,
             )
-        return datetime.fromtimestamp(value.timestamp(), tz=timezone.utc)
+        return datetime.fromtimestamp(value.timestamp(), tz=UTC)
     text = str(value).strip()
     if text.endswith("Z"):
         text = text[:-1] + "+00:00"
     parsed = datetime.fromisoformat(text)
     if parsed.tzinfo is None:
-        return parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
-def _resolve_ingest_window(context: Mapping[str, Any], conf: Mapping[str, Any]) -> Tuple[datetime, datetime]:
+def _resolve_ingest_window(
+    context: Mapping[str, Any], conf: Mapping[str, Any]
+) -> tuple[datetime, datetime]:
     dag_run = context["dag_run"]
     if conf.get("end"):
         window_end = _to_utc_datetime(conf["end"])
@@ -73,7 +82,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=CronDataIntervalTimetable(CONFIG["schedule"], timezone=SCHEDULE_TZ),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -81,12 +90,14 @@ with DAG(
 ) as dag:
 
     @task
-    def prepare_run() -> Dict[str, Any]:
+    def prepare_run() -> dict[str, Any]:
         context = get_current_context()
         dag_run = context["dag_run"]
         conf = (dag_run.conf or {}) if dag_run else {}
         domain = str(conf.get("domain") or CONFIG.get("default_domain", "global_stock"))
-        discovery_mode = str(conf.get("discovery_mode") or CONFIG.get("default_discovery_mode", "gkg_bulk"))
+        discovery_mode = str(
+            conf.get("discovery_mode") or CONFIG.get("default_discovery_mode", "gkg_bulk")
+        )
         window_start, window_end = _resolve_ingest_window(context, conf)
         codes = conf.get("codes") or None
         result = run_news_worker(
@@ -103,11 +114,11 @@ with DAG(
             window_end=window_end.isoformat(),
             codes=codes,
         )
-        logging.info("Prepared GDELT ingest run: %s", result)
+        LOG.info("Prepared GDELT ingest run: %s", result)
         return result
 
     @task
-    def discover_articles(prep: Dict[str, Any]) -> Dict[str, Any]:
+    def discover_articles(prep: dict[str, Any]) -> dict[str, Any]:
         result = run_news_worker(
             "discover",
             postgres_conn_id=CONFIG["postgres_conn_id"],
@@ -116,11 +127,11 @@ with DAG(
             run_id=prep["run_id"],
             config=CONFIG,
         )
-        logging.info("Discovered GDELT articles: %s", result)
+        LOG.info("Discovered GDELT articles: %s", result)
         return result
 
     @task
-    def fetch_article_bodies(disc: Dict[str, Any]) -> Dict[str, Any]:
+    def fetch_article_bodies(disc: dict[str, Any]) -> dict[str, Any]:
         result = run_news_worker(
             "fetch",
             postgres_conn_id=CONFIG["postgres_conn_id"],
@@ -129,11 +140,11 @@ with DAG(
             run_id=disc["run_id"],
             config=CONFIG,
         )
-        logging.info("Fetched GDELT article bodies: %s", result)
+        LOG.info("Fetched GDELT article bodies: %s", result)
         return result
 
     @task
-    def finalize_ingestion_run(fetched: Dict[str, Any]) -> Dict[str, Any]:
+    def finalize_ingestion_run(fetched: dict[str, Any]) -> dict[str, Any]:
         result = run_news_worker(
             "finalize_ingest",
             postgres_conn_id=CONFIG["postgres_conn_id"],
@@ -141,7 +152,7 @@ with DAG(
             repo_root=ROOT,
             run_id=fetched["run_id"],
         )
-        logging.info("Finalized GDELT ingestion run: %s", result)
+        LOG.info("Finalized GDELT ingestion run: %s", result)
         return result
 
     prep_task = prepare_run()

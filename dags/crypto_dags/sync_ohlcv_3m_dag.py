@@ -1,25 +1,23 @@
-# dags/crypto/sync_crypto_ohlcv_3m_dag_dag.py
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import ccxt.async_support as ccxt
 from airflow import DAG
 from airflow.decorators import task
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.ohlcv_sync import (
+from plugins.common.config import load_yaml_config
+from plugins.crypto.ohlcv_sync import (
     closed_candle_boundary_ms,
     fetch_ohlcv_rows,
     load_ohlcv_pairs,
     normalize_ohlcv_page,
     store_ohlcv_with_checkpoint,
 )
-
 
 CONFIG = load_yaml_config("crypto_configs/ccxt_ohlcv_3m.yml")["ccxt_ohlcv_3m"]
 API_CFG = CONFIG["api"]
@@ -41,23 +39,16 @@ EXCLUDE_SYMBOLS = {
 if TIMEFRAME != "3m":
     raise ValueError("The incremental OHLCV DAG only supports the 3m timeframe")
 if QUOTE != "USDT":
-    raise ValueError(
-        "CMC Top 50 (legacy cmc_top30 contract) requires SYMBOL/USDT markets"
-    )
+    raise ValueError("CMC Top 50 (legacy cmc_top30 contract) requires SYMBOL/USDT markets")
 
 logger = logging.getLogger("ccxt_ohlcv_3m_dag")
-if not logger.handlers:
-    handler = logging.StreamHandler()
-    handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
-    logger.addHandler(handler)
-    logger.setLevel(logging.INFO)
 
 
 def _now_ms() -> int:
-    return int(datetime.now(timezone.utc).timestamp() * 1000)
+    return int(datetime.now(UTC).timestamp() * 1000)
 
 
-def _since_from_checkpoint(last_ts_ms: Optional[int]) -> Optional[int]:
+def _since_from_checkpoint(last_ts_ms: int | None) -> int | None:
     if last_ts_ms is not None:
         return int(last_ts_ms) + TIMEFRAME_MS
     try:
@@ -65,26 +56,27 @@ def _since_from_checkpoint(last_ts_ms: Optional[int]) -> Optional[int]:
     except (TypeError, ValueError):
         since_days = 0
     if since_days > 0:
-        cutoff = datetime.now(timezone.utc) - timedelta(days=since_days)
+        cutoff = datetime.now(UTC) - timedelta(days=since_days)
         return int(cutoff.timestamp() * 1000)
     return None
 
 
-def load_pairs(conn) -> List[Tuple[str, str]]:
+def load_pairs(conn) -> list[tuple[str, str]]:
     return load_ohlcv_pairs(conn, DB_CFG, EXCLUDE_SYMBOLS)
 
-def load_checkpoint(conn, symbol: str, exchange_id: str) -> Optional[int]:
+
+def load_checkpoint(conn, symbol: str, exchange_id: str) -> int | None:
     """Prefer the real OHLCV tail so existing history is never backdated."""
     sql = f"""
     SELECT COALESCE(
         (
             SELECT MAX(price.timestamp)
-            FROM {DB_CFG['target_table']} AS price
+            FROM {DB_CFG["target_table"]} AS price
             WHERE price.symbol = %s AND price.exchange = %s
         ),
         (
             SELECT checkpoint.last_ts_ms
-            FROM {DB_CFG['checkpoint_table']} AS checkpoint
+            FROM {DB_CFG["checkpoint_table"]} AS checkpoint
             WHERE checkpoint.symbol = %s
               AND checkpoint.exchange = %s
               AND checkpoint.timeframe = %s
@@ -100,7 +92,7 @@ def load_checkpoint(conn, symbol: str, exchange_id: str) -> Optional[int]:
     return int(row[0]) if row and row[0] is not None else None
 
 
-def store_records(conn, symbol: str, exchange_id: str, records: List[Dict[str, Any]]) -> int:
+def store_records(conn, symbol: str, exchange_id: str, records: list[dict[str, Any]]) -> int:
     return store_ohlcv_with_checkpoint(
         conn,
         ohlcv_table=DB_CFG["target_table"],
@@ -115,9 +107,9 @@ def store_records(conn, symbol: str, exchange_id: str, records: List[Dict[str, A
 async def _fetch_ohlcv(
     exchange: ccxt.Exchange,
     ccxt_pair: str,
-    since_ms: Optional[int],
+    since_ms: int | None,
     until_ms: int,
-) -> List[List[Any]]:
+) -> list[list[Any]]:
     return await fetch_ohlcv_rows(
         exchange,
         ccxt_pair,
@@ -135,10 +127,10 @@ async def _fetch_ohlcv(
 async def fetch_for_pair(
     exchange_id: str,
     symbol: str,
-    since_ms: Optional[int],
+    since_ms: int | None,
     *,
-    closed_boundary_ms: Optional[int] = None,
-) -> List[Dict[str, Any]]:
+    closed_boundary_ms: int | None = None,
+) -> list[dict[str, Any]]:
     if closed_boundary_ms is None:
         closed_boundary_ms = closed_candle_boundary_ms(_now_ms(), TIMEFRAME_MS)
     if since_ms is not None and since_ms >= closed_boundary_ms:
@@ -180,16 +172,16 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval="*/3 * * * *",
-    start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    schedule="*/3 * * * *",
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
-    concurrency=PAIR_TASK_CONCURRENCY,
+    max_active_tasks=PAIR_TASK_CONCURRENCY,
     max_active_runs=1,
     tags=["crypto", "ccxt", "ohlcv", "3m"],
 ) as dag:
 
     @task
-    def get_pairs() -> List[Dict[str, str]]:
+    def get_pairs() -> list[dict[str, str]]:
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
         try:
@@ -198,15 +190,12 @@ with DAG(
             if not pairs:
                 raise ValueError("No symbol/exchange pairs found for 3m sync")
             logger.info("Loaded %s unique symbol/exchange pairs to sync", len(pairs))
-            return [
-                {"symbol": symbol, "exchange": exchange}
-                for symbol, exchange in pairs
-            ]
+            return [{"symbol": symbol, "exchange": exchange} for symbol, exchange in pairs]
         finally:
             conn.close()
 
     @task(pool=POOL_NAME)
-    def sync_pair(pair: Dict[str, str]) -> None:
+    def sync_pair(pair: dict[str, str]) -> None:
         symbol = pair["symbol"]
         exchange_id = pair["exchange"]
 
@@ -219,12 +208,21 @@ with DAG(
             closed_boundary_ms = closed_candle_boundary_ms(_now_ms(), TIMEFRAME_MS)
             logger.info(
                 "Fetching %s %s/%s since=%s closed_boundary=%s",
-                exchange_id, symbol, QUOTE, since_ms, closed_boundary_ms,
+                exchange_id,
+                symbol,
+                QUOTE,
+                since_ms,
+                closed_boundary_ms,
             )
 
-            records = asyncio.run(fetch_for_pair(
-                exchange_id, symbol, since_ms, closed_boundary_ms=closed_boundary_ms,
-            ))
+            records = asyncio.run(
+                fetch_for_pair(
+                    exchange_id,
+                    symbol,
+                    since_ms,
+                    closed_boundary_ms=closed_boundary_ms,
+                )
+            )
             if not records:
                 logger.info("No new closed data for %s %s", exchange_id, symbol)
                 return
@@ -232,7 +230,11 @@ with DAG(
             inserted = store_records(conn, symbol, exchange_id, records)
             logger.info(
                 "Upserted %s rows for %s %s since=%s closed_boundary=%s",
-                inserted, exchange_id, symbol, since_ms, closed_boundary_ms,
+                inserted,
+                exchange_id,
+                symbol,
+                since_ms,
+                closed_boundary_ms,
             )
         finally:
             conn.close()

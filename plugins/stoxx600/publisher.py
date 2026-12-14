@@ -5,9 +5,9 @@ Can be invoked both inside a scheduled ETL task (via an open PostgresHook cursor
 from backfill/reconciliation tools.
 """
 
-from datetime import date, datetime, time, timezone
-from hashlib import sha256
 import json
+from datetime import UTC, date, datetime, time
+from hashlib import sha256
 from zoneinfo import ZoneInfo
 
 import pandas as pd
@@ -43,7 +43,7 @@ def encode(payload):
 
 def session_cutoff_utc(profile, trade_day):
     clock = time(15) if profile == "aggressive" else time(0)
-    return datetime.combine(trade_day, clock, PARIS).astimezone(timezone.utc)
+    return datetime.combine(trade_day, clock, PARIS).astimezone(UTC)
 
 
 def _to_paris_naive_timestamp(value, cutoff_tz: str = "Europe/Paris"):
@@ -85,7 +85,11 @@ def bucket_date_from_article(
     if mode == "same_day_cutoff":
         decision_day = base_ts.normalize()
         cutoff = datetime.combine(decision_day, time(hour=int(cutoff_hour), minute=0))
-        if previous_trading_day(decision_day, include_current=True, calendar_key=ck) == decision_day and base_ts <= cutoff:
+        if (
+            previous_trading_day(decision_day, include_current=True, calendar_key=ck)
+            == decision_day
+            and base_ts <= cutoff
+        ):
             return decision_day
         return previous_trading_day(decision_day, include_current=False, calendar_key=ck)
     return previous_trading_day(base_ts, include_current=True, calendar_key=ck)
@@ -104,10 +108,10 @@ def parse_utc_timestamp(value, label="timestamp"):
         ts = pd.Timestamp(value)
         if ts.tzinfo is None:
             raise ValueError(f"{label} must include an explicit timezone offset")
-        return ts.tz_convert(timezone.utc).to_pydatetime()
+        return ts.tz_convert(UTC).to_pydatetime()
     if value.tzinfo is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value.astimezone(timezone.utc)
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 def resolve_strategy_universe(cur=None):
@@ -136,6 +140,7 @@ def _with_reader_cursor(cur):
     if cur is not None:
         return None, cur
     from paper_trading.airflow_inputs import reader
+
     cm = reader()
     return cm, cm.__enter__()
 
@@ -163,7 +168,7 @@ def load_collection_evidence(
         raise ValueError("The signal and trade dates do not match the selected profile")
 
     cutoff = session_cutoff_utc(profile, trade)
-    window_start = datetime.combine(signal, time(0), PARIS).astimezone(timezone.utc)
+    window_start = datetime.combine(signal, time(0), PARIS).astimezone(UTC)
     if collection_run_id:
         cur.execute(
             f"""SELECT run_id, dag_id, completed_at, complete_tickers,
@@ -212,8 +217,7 @@ def load_collection_evidence(
         )
     if failed_tickers:
         raise ValueError(
-            f"Collection run {run_id} recorded failed tickers: "
-            f"{sorted(failed_tickers)[:10]}"
+            f"Collection run {run_id} recorded failed tickers: {sorted(failed_tickers)[:10]}"
         )
     return {
         "profile": profile,
@@ -248,9 +252,7 @@ def validate_model_family(model_key: str, model_name: str) -> None:
     if prefixes is None:
         raise ValueError(f"Unsupported model_key: {model_key!r}")
     if not any(str(model_name).startswith(p) for p in prefixes):
-        raise ValueError(
-            f"Model family {model_name!r} does not match model_key {model_key!r}"
-        )
+        raise ValueError(f"Model family {model_name!r} does not match model_key {model_key!r}")
 
 
 def load_news_intelligence_evidence(
@@ -279,7 +281,7 @@ def load_news_intelligence_evidence(
         raise ValueError("The signal and trade dates do not match the selected profile")
 
     cutoff = session_cutoff_utc(profile, trade)
-    window_start = datetime.combine(signal, time(0), PARIS).astimezone(timezone.utc)
+    window_start = datetime.combine(signal, time(0), PARIS).astimezone(UTC)
     if collection_run_id:
         cur.execute(
             f"""SELECT run_id, dag_id, source_provider, completed_at,
@@ -382,12 +384,16 @@ def build_from_airflow(
     profile, model_key = evidence["profile"], evidence["model_key"]
     m = evidence["model_name"]
     signal, trade = (date.fromisoformat(evidence[k]) for k in ("signal_date", "trade_date"))
-    expected_trade = signal if profile == "aggressive" else next_master_run_day(signal, include_current=False).date()
+    expected_trade = (
+        signal
+        if profile == "aggressive"
+        else next_master_run_day(signal, include_current=False).date()
+    )
     if profile not in PROFILE_SUFFIX or trade != expected_trade:
         raise ValueError("The signal and trade dates do not match the selected profile")
     validate_model_family(model_key, m)
     cutoff = session_cutoff_utc(profile, trade)
-    if datetime.now(timezone.utc) < cutoff:
+    if datetime.now(UTC) < cutoff:
         raise ValueError("Cannot finalize inputs before cutoff")
     eval_cutoff = cutoff
     coverage = dict(evidence)
@@ -420,8 +426,12 @@ def build_from_airflow(
 
         if source_backend == "news_intelligence":
             domain = str(evidence.get("domain") or "global_stock")
-            fetch_start_utc = fetch_start.to_pydatetime().replace(tzinfo=timezone.utc)
-            pub_expr = "COALESCE(a.published_at, a.gdelt_seendate)" if allow_seendate_fallback else "a.published_at"
+            fetch_start_utc = fetch_start.to_pydatetime().replace(tzinfo=UTC)
+            pub_expr = (
+                "COALESCE(a.published_at, a.gdelt_seendate)"
+                if allow_seendate_fallback
+                else "a.published_at"
+            )
             if bucket_by_published:
                 active_cur.execute(
                     f"""SELECT e.canonical_code, a.id, a.published_at, a.gdelt_seendate,
@@ -482,10 +492,36 @@ def build_from_airflow(
                 )
             raw_rows = active_cur.fetchall()
             rows = []
-            for ticker, article, pub, seendate, fetched, evaluation, relevant, score_100, evaluated, title, url in raw_rows:
+            for (
+                ticker,
+                article,
+                pub,
+                seendate,
+                fetched,
+                evaluation,
+                relevant,
+                score_100,
+                evaluated,
+                title,
+                url,
+            ) in raw_rows:
                 effective_pub = pub if pub is not None else seendate
                 pub_source = "published_at" if pub is not None else "gdelt_seendate"
-                rows.append((ticker, article, effective_pub, fetched, evaluation, relevant, score_100, evaluated, title, url, pub_source))
+                rows.append(
+                    (
+                        ticker,
+                        article,
+                        effective_pub,
+                        fetched,
+                        evaluation,
+                        relevant,
+                        score_100,
+                        evaluated,
+                        title,
+                        url,
+                        pub_source,
+                    )
+                )
         else:
             if bucket_by_published:
                 active_cur.execute(
@@ -510,7 +546,13 @@ def build_from_airflow(
                        WHERE c.ticker=ANY(%s) AND n.published_at < %s AND n.fetched_at < %s
                          AND n.fetched_at >= %s
                        ORDER BY c.ticker, n.fetched_at, n.id""",
-                    (m, sorted(universe), cutoff.replace(tzinfo=None), cutoff.replace(tzinfo=None), fetch_start),
+                    (
+                        m,
+                        sorted(universe),
+                        cutoff.replace(tzinfo=None),
+                        cutoff.replace(tzinfo=None),
+                        fetch_start,
+                    ),
                 )
             rows = [(*row, "published_at") for row in active_cur.fetchall()]
     finally:
@@ -518,7 +560,19 @@ def build_from_airflow(
             cm.__exit__(None, None, None)
 
     articles = {}
-    for ticker, article, pub, fetched, evaluation, relevant, raw_score, evaluated, title, url, pub_source in rows:
+    for (
+        ticker,
+        article,
+        pub,
+        fetched,
+        evaluation,
+        relevant,
+        raw_score,
+        evaluated,
+        title,
+        url,
+        pub_source,
+    ) in rows:
         pub_utc = parse_utc_timestamp(pub)
         fetched_utc = parse_utc_timestamp(fetched)
         ck = resolve_calendar_key(ticker=ticker)
@@ -530,7 +584,9 @@ def build_from_airflow(
             if is_trading_day(d_norm, calendar_key=ck) and paris_naive <= day_cutoff:
                 relevant_day = d_norm
             elif is_trading_day(d_norm, calendar_key=ck):
-                relevant_day = next_trading_day(d_norm + pd.Timedelta(days=1), include_current=True, calendar_key=ck)
+                relevant_day = next_trading_day(
+                    d_norm + pd.Timedelta(days=1), include_current=True, calendar_key=ck
+                )
             else:
                 relevant_day = next_trading_day(d_norm, include_current=True, calendar_key=ck)
         else:
@@ -564,8 +620,11 @@ def build_from_airflow(
             articles.setdefault(ticker, []).append(entry)
 
     scores = {
-        ticker: [sum(a["score"] for a in items) / len(items),
-                 sum(a["score"] >= 60 for a in items), items]
+        ticker: [
+            sum(a["score"] for a in items) / len(items),
+            sum(a["score"] >= 60 for a in items),
+            items,
+        ]
         for ticker, items in articles.items()
     }
 
@@ -606,7 +665,9 @@ def _has_news_source_column(cur) -> bool:
 
 def publish(cur, payload, companies):
     """Idempotently publish a finalized snapshot payload into stoxx600_strategy.*."""
-    missing = (set(payload["scores"]) | {r[1] for kind in KINDS for r in payload[kind]}) - companies.keys()
+    missing = (
+        set(payload["scores"]) | {r[1] for kind in KINDS for r in payload[kind]}
+    ) - companies.keys()
     if missing:
         raise ValueError("Missing company mappings " + ", ".join(sorted(missing)))
     digest = sha256(encode(payload).encode()).hexdigest()
@@ -655,11 +716,16 @@ def publish(cur, payload, companies):
     sid = row[0]
     cur.executemany(
         "INSERT INTO stoxx600_strategy.session_sentiment VALUES (%s,%s,%s,%s,%s)",
-        [(sid, companies[t], avg, pos, Json(items) if items is not None else None)
-         for t, (avg, pos, items) in payload["scores"].items()],
+        [
+            (sid, companies[t], avg, pos, Json(items) if items is not None else None)
+            for t, (avg, pos, items) in payload["scores"].items()
+        ],
     )
     cur.executemany(
         "INSERT INTO stoxx600_strategy.session_top50 VALUES (%s,%s,%s,%s,%s)",
-        [(sid, kind, rank, companies[t], value)
-         for kind in KINDS for rank, t, value in payload[kind]],
+        [
+            (sid, kind, rank, companies[t], value)
+            for kind in KINDS
+            for rank, t, value in payload[kind]
+        ],
     )

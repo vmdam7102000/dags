@@ -1,18 +1,9 @@
 from __future__ import annotations
 
 import logging
-import sys
 import time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, List
-
-# DagBag may import a nested DAG file without placing the repository's nested
-# DAG root on sys.path. Add that one stable root before package imports so
-# `crypto_dags.*` works both for direct DagBag loading and normal Python imports.
-DAGS_ROOT = str(Path(__file__).resolve().parent.parent)
-if DAGS_ROOT not in sys.path:
-    sys.path.insert(0, DAGS_ROOT)
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
@@ -21,25 +12,24 @@ from airflow.operators.python import ShortCircuitOperator
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from crypto_dags.cmc_top30_universe import (
+from plugins.common.config import load_yaml_config
+from plugins.common.http import request_json
+from plugins.crypto.cmc_top30_universe import (
     historical_listing_params,
     normalize_historical_listing,
     parse_bool,
     requested_snapshot_dates,
 )
-from crypto_dags.cmc_top30_universe_store import (
+from plugins.crypto.cmc_top30_universe_store import (
     mark_snapshot_failed,
     mark_snapshot_pending,
     missing_snapshot_dates,
     replace_snapshot,
 )
-from plugins.utils.api_utils import request_json
-from plugins.utils.config_loader import load_yaml_config
 
+LOG = logging.getLogger(__name__)
 
-CONFIG = load_yaml_config("crypto_configs/cmc_top30_universe.yml")[
-    "sync_cmc_top30_universe_dag"
-]
+CONFIG = load_yaml_config("crypto_configs/cmc_top30_universe.yml")["sync_cmc_top30_universe_dag"]
 API_CFG = CONFIG["api"]
 DB_CFG = CONFIG["db"]
 DOWNSTREAM_CFG = CONFIG.get("downstream") or {}
@@ -52,26 +42,23 @@ def _should_trigger_mapping(**context) -> bool:
         conf.get("trigger_mapping"),
         default=bool(DOWNSTREAM_CFG.get("trigger_mapping", True)),
     )
-    logging.info("CMC Top 50 downstream mapping trigger enabled=%s", enabled)
+    LOG.info("CMC Top 50 downstream mapping trigger enabled=%s", enabled)
     return enabled
 
 
 with DAG(
     dag_id="sync_cmc_top30_point_in_time_universe_dag",
     description=(
-        "Sync month-end point-in-time CMC Top 50 ranking snapshots "
-        "using legacy cmc_top30 names"
+        "Sync month-end point-in-time CMC Top 50 ranking snapshots using legacy cmc_top30 names"
     ),
     default_args={
         "owner": "crypto-data",
         "depends_on_past": False,
         "retries": 0,
-        "execution_timeout": timedelta(
-            hours=CONFIG.get("execution_timeout_hours", 2)
-        ),
+        "execution_timeout": timedelta(hours=CONFIG.get("execution_timeout_hours", 2)),
     },
-    schedule_interval=CONFIG.get("schedule", "15 1 1 * *"),
-    start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    schedule=CONFIG.get("schedule", "15 1 1 * *"),
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     tags=[
@@ -86,11 +73,11 @@ with DAG(
 ) as dag:
 
     @task
-    def select_dates(dag_run=None) -> List[str]:
-        conf: Dict[str, Any] = dict(dag_run.conf or {}) if dag_run else {}
+    def select_dates(dag_run=None) -> list[str]:
+        conf: dict[str, Any] = dict(dag_run.conf or {}) if dag_run else {}
         requested = requested_snapshot_dates(
             conf,
-            now=datetime.now(timezone.utc),
+            now=datetime.now(UTC),
             history_years=int(CONFIG.get("history_years", 3)),
         )
         refresh_existing = parse_bool(conf.get("refresh_existing"), default=False)
@@ -107,7 +94,7 @@ with DAG(
         finally:
             conn.close()
 
-        logging.info(
+        LOG.info(
             "CMC Top 50 month-end targets: requested=%s fetch=%s skipped=%s refresh=%s",
             len(requested),
             len(targets),
@@ -117,19 +104,17 @@ with DAG(
         return [value.isoformat() for value in targets]
 
     @task(retries=0)
-    def fetch_and_load(snapshot_dates: List[str]) -> Dict[str, Any]:
+    def fetch_and_load(snapshot_dates: list[str]) -> dict[str, Any]:
         if not snapshot_dates:
             return {"fetched": 0, "credits": 0, "dates": []}
 
         cmc_api_key = Variable.get(API_CFG["api_key_var"], default_var="")
         if not cmc_api_key:
-            raise ValueError(
-                f"Missing Airflow Variable {API_CFG['api_key_var']}"
-            )
+            raise ValueError(f"Missing Airflow Variable {API_CFG['api_key_var']}")
 
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
-        fetched_dates: List[str] = []
+        fetched_dates: list[str] = []
         credits = 0
         try:
             for index, date_text in enumerate(snapshot_dates, start=1):
@@ -154,14 +139,12 @@ with DAG(
                         fatal_statuses=[400, 401, 403],
                     )
                     if not isinstance(payload, dict):
-                        raise RuntimeError(
-                            f"No valid CMC payload for {snapshot_date.isoformat()}"
-                        )
+                        raise RuntimeError(f"No valid CMC payload for {snapshot_date.isoformat()}")
 
                     normalized = normalize_historical_listing(
                         payload,
                         snapshot_date=snapshot_date,
-                        collected_at=datetime.now(timezone.utc),
+                        collected_at=datetime.now(UTC),
                     )
                     replace_snapshot(
                         conn,
@@ -177,7 +160,7 @@ with DAG(
                         exc,
                         run_table=DB_CFG["run_table"],
                     )
-                    logging.exception(
+                    LOG.exception(
                         "Failed CMC Top 50 snapshot %s (%s/%s)",
                         snapshot_date,
                         index,
@@ -187,7 +170,7 @@ with DAG(
 
                 fetched_dates.append(snapshot_date.isoformat())
                 credits += int(normalized.get("api_credit_count") or 0)
-                logging.info(
+                LOG.info(
                     "Loaded CMC Top 50 month-end %s (%s/%s, hash=%s)",
                     snapshot_date,
                     index,
@@ -214,9 +197,7 @@ with DAG(
     )
     trigger_mapping = TriggerDagRunOperator(
         task_id="trigger_asset_mapping_sync",
-        trigger_dag_id=DOWNSTREAM_CFG.get(
-            "mapping_dag_id", "sync_cmc_top30_asset_mappings_dag"
-        ),
+        trigger_dag_id=DOWNSTREAM_CFG.get("mapping_dag_id", "sync_cmc_top30_asset_mappings_dag"),
         conf={"mode": "delta"},
         wait_for_completion=False,
         reset_dag_run=False,

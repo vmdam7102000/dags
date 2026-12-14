@@ -1,4 +1,5 @@
 """Airflow-native Sentix backfill, incremental load, and legacy import."""
+
 from __future__ import annotations
 
 import logging
@@ -12,7 +13,6 @@ from psycopg2.extras import execute_values
 from . import romeo, sentix_api
 from .config import SentixCredentials, Settings
 from .db import qualified_identifier
-
 
 log = logging.getLogger(__name__)
 ConnectionFactory = Callable[[], object]
@@ -28,13 +28,8 @@ def _start_run(conn, settings: Settings, mode: str, start_date: date) -> int:
 
 
 def _finish_run(conn, settings: Settings, run_id: int, **fields) -> None:
-    assignments = [
-        sql.SQL("{} = %s").format(sql.Identifier(column))
-        for column in fields
-    ]
-    query = sql.SQL(
-        "UPDATE {} SET finished_at = now(), {} WHERE run_id = %s"
-    ).format(
+    assignments = [sql.SQL("{} = %s").format(sql.Identifier(column)) for column in fields]
+    query = sql.SQL("UPDATE {} SET finished_at = now(), {} WHERE run_id = %s").format(
         qualified_identifier(settings.load_run_table),
         sql.SQL(", ").join(assignments),
     )
@@ -59,9 +54,7 @@ def upsert_observations(
             ingested_at = now()
         """
     ).format(qualified_identifier(settings.observation_table))
-    records = list(
-        frame[["code", "obs_date", "value"]].itertuples(index=False, name=None)
-    )
+    records = list(frame[["code", "obs_date", "value"]].itertuples(index=False, name=None))
     with conn.cursor() as cursor:
         execute_values(
             cursor,
@@ -116,9 +109,7 @@ def refresh_series_catalogue(
 def _latest_observation_codes(frame: pd.DataFrame) -> tuple[date, set[str]]:
     """Return the latest response date and the codes present on that date."""
     latest_obs_date = frame["obs_date"].max()
-    active_codes = set(
-        frame.loc[frame["obs_date"] == latest_obs_date, "code"].unique()
-    )
+    active_codes = set(frame.loc[frame["obs_date"] == latest_obs_date, "code"].unique())
     return latest_obs_date, active_codes
 
 
@@ -136,9 +127,9 @@ def _observation_code_count(
     settings: Settings,
     obs_date: date,
 ) -> int:
-    query = sql.SQL(
-        "SELECT count(DISTINCT code) FROM {} WHERE obs_date = %s"
-    ).format(qualified_identifier(settings.observation_table))
+    query = sql.SQL("SELECT count(DISTINCT code) FROM {} WHERE obs_date = %s").format(
+        qualified_identifier(settings.observation_table)
+    )
     with conn.cursor() as cursor:
         cursor.execute(query, (obs_date,))
         return int(cursor.fetchone()[0])
@@ -262,9 +253,9 @@ def incremental(
 
 
 def read_series(conn, code: str, settings: Settings) -> pd.Series:
-    query = sql.SQL(
-        "SELECT obs_date, value FROM {} WHERE code = %s ORDER BY obs_date"
-    ).format(qualified_identifier(settings.observation_table))
+    query = sql.SQL("SELECT obs_date, value FROM {} WHERE code = %s ORDER BY obs_date").format(
+        qualified_identifier(settings.observation_table)
+    )
     with conn.cursor() as cursor:
         cursor.execute(query, (code,))
         rows = cursor.fetchall()
@@ -318,28 +309,22 @@ def validate_loaded_data(
     expected_friday = as_of_date - timedelta(days=(as_of_date.weekday() - 4) % 7)
     if latest_obs_date < expected_friday:
         raise RuntimeError(
-            f"Latest Sentix observation is {latest_obs_date}; "
-            f"expected at least {expected_friday}"
+            f"Latest Sentix observation is {latest_obs_date}; expected at least {expected_friday}"
         )
     age_days = (as_of_date - latest_obs_date).days
     if age_days > settings.stale_after_days:
         raise RuntimeError(
-            f"Sentix feed is stale by {age_days} days; "
-            f"limit is {settings.stale_after_days}"
+            f"Sentix feed is stale by {age_days} days; limit is {settings.stale_after_days}"
         )
     zdf = read_series(conn, romeo.ZDF_CODE, settings)
     sentiment = read_series(conn, romeo.SENT_CODE, settings)
     mismatched = zdf.index.symmetric_difference(sentiment.index)
     if len(mismatched):
-        raise RuntimeError(
-            f"Romeo inputs cover different dates ({len(mismatched)} mismatches)"
-        )
+        raise RuntimeError(f"Romeo inputs cover different dates ({len(mismatched)} mismatches)")
     window = settings.unchanged_sentiment_weeks
     recent = sentiment.tail(window)
     if len(recent) == window and recent.nunique(dropna=False) == 1:
-        raise RuntimeError(
-            f"{romeo.SENT_CODE} is unchanged for {window} consecutive weeks"
-        )
+        raise RuntimeError(f"{romeo.SENT_CODE} is unchanged for {window} consecutive weeks")
     return {
         "codes_seen": int(codes_seen),
         "latest_obs_date": latest_obs_date,

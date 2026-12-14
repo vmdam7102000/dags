@@ -6,7 +6,6 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import pendulum
-
 from airflow import DAG
 from airflow.decorators import task
 from airflow.hooks.base import BaseHook
@@ -15,13 +14,14 @@ from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.utils.email import send_email
 
+from plugins.common.config import load_yaml_config
 from plugins.keynum_sentix import loader, publish
 from plugins.keynum_sentix.config import (
     Settings,
     credentials_and_url_from_connection,
 )
-from plugins.utils.config_loader import load_yaml_config
 
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("sentix_configs/sentix_romeo.yml")["sentix_romeo"]
 DB_CONFIG = CONFIG["db"]
@@ -31,11 +31,11 @@ SETTINGS = Settings.from_config(CONFIG)
 
 
 def _json_safe(value: Any) -> Any:
-    if isinstance(value, (date, datetime)):
+    if isinstance(value, date | datetime):
         return value.isoformat()
     if isinstance(value, dict):
         return {key: _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list | tuple):
         return [_json_safe(item) for item in value]
     return value
 
@@ -49,7 +49,7 @@ def sentix_failure_email(context: dict) -> None:
     else:
         recipients = [str(item).strip() for item in raw_recipients if str(item).strip()]
     if not recipients:
-        logging.error(
+        LOG.error(
             "Cannot send Sentix failure email: Airflow Variable %s is empty",
             variable_name,
         )
@@ -114,7 +114,7 @@ with DAG(
                 result = loader.backfill(conn, hook.get_conn, credentials, settings)
             else:
                 result = loader.incremental(conn, hook.get_conn, credentials, settings)
-            logging.info("Sentix load result: %s", result)
+            LOG.info("Sentix load result: %s", result)
             return _json_safe(result)
         finally:
             conn.close()
@@ -126,7 +126,7 @@ with DAG(
         try:
             as_of_date = pendulum.now(TIMEZONE).date()
             result = loader.validate_loaded_data(conn, SETTINGS, as_of_date)
-            logging.info("Sentix validation result: %s", result)
+            LOG.info("Sentix validation result: %s", result)
             return _json_safe(result)
         finally:
             conn.close()
@@ -137,7 +137,7 @@ with DAG(
         conn = hook.get_conn()
         try:
             result = publish.publish(conn, hook.get_conn, SETTINGS)
-            logging.info("Romeo publication result: %s", result)
+            LOG.info("Romeo publication result: %s", result)
             return _json_safe(result)
         finally:
             conn.close()
@@ -148,7 +148,7 @@ with DAG(
         conn = hook.get_conn()
         try:
             result = publish.validate_published_signal(conn, SETTINGS)
-            logging.info("Romeo signal validation result: %s", result)
+            LOG.info("Romeo signal validation result: %s", result)
             return _json_safe(result)
         finally:
             conn.close()

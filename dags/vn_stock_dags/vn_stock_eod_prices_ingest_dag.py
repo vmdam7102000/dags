@@ -1,25 +1,25 @@
-# dags/stock/sync_eod_prices_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any, Dict, List
+from datetime import UTC, datetime, timedelta
 
 from airflow import DAG
 from airflow.decorators import task
-from airflow.operators.python import get_current_context
 from airflow.models import Variable
+from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.db_utils import get_all_stock_codes
-from plugins.utils.eod_price_sync import sync_vn_eod_one
+from plugins.common.batching import chunked
+from plugins.common.config import load_yaml_config
+from plugins.common.database import get_all_stock_codes
+from plugins.common.eod_price_sync import sync_vn_eod_one
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("vn_stock_configs/eod_prices.yml")["eod_prices"]
 API_CFG = CONFIG["api"]
 DB_CFG = CONFIG["db"]
 CHUNK_SIZE = 400  # keep number of batches under core.max_map_length
-API_KEY = Variable.get(API_CFG["api_key_var"], default_var="")
 ADJUSTED_UPDATE_COLUMNS = (
     "open_adjust",
     "high_adjust",
@@ -38,29 +38,30 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval="0 3 * * *",  # daily at 02:00
-    start_date=datetime(2024, 1, 1),
+    schedule="0 3 * * *",  # daily at 02:00
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     tags=["stock", "wifeed", "eod"],
 ) as dag:
 
     @task
-    def get_codes() -> List[str]:
+    def get_codes() -> list[str]:
         codes = get_all_stock_codes(
             postgres_conn_id=DB_CFG["postgres_conn_id"],
             stock_list_table=DB_CFG["stock_list_table"],
             code_column=DB_CFG.get("stock_list_code_column", "code"),
         )
-        logging.info("Fetched %s stock codes from %s", len(codes), DB_CFG["stock_list_table"])
+        LOG.info("Fetched %s stock codes from %s", len(codes), DB_CFG["stock_list_table"])
         return codes
 
     @task
-    def chunk_codes(codes: List[str]) -> List[List[str]]:
-        return [codes[i : i + CHUNK_SIZE] for i in range(0, len(codes), CHUNK_SIZE)]
+    def chunk_codes(codes: list[str]) -> list[list[str]]:
+        return chunked(codes, CHUNK_SIZE)
 
     @task
-    def sync_code_batch(codes: List[str]) -> None:
+    def sync_code_batch(codes: list[str]) -> None:
+        api_key = Variable.get(API_CFG["api_key_var"], default_var="")
         context = get_current_context()
         logical_date = context["logical_date"]
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
@@ -73,7 +74,7 @@ with DAG(
                     lookback_days=API_CFG.get("lookback_days", 50),
                     api_cfg=API_CFG,
                     db_cfg=DB_CFG,
-                    api_key=API_KEY,
+                    api_key=api_key,
                     update_columns=ADJUSTED_UPDATE_COLUMNS,
                     conn=conn,
                 )

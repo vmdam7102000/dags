@@ -1,4 +1,5 @@
 """Compute and persist the current version of the Romeo signal."""
+
 from __future__ import annotations
 
 import json
@@ -13,7 +14,6 @@ from . import romeo
 from .config import Settings
 from .db import qualified_identifier
 from .loader import read_series
-
 
 log = logging.getLogger(__name__)
 SIGNAL_ID = "romeo.sp500"
@@ -45,13 +45,9 @@ def _require_definition(
         cursor.execute(query, (signal_id, spec_version))
         row = cursor.fetchone()
     if row is None:
-        raise RuntimeError(
-            f"Signal definition {signal_id!r}/{spec_version!r} is not deployed"
-        )
+        raise RuntimeError(f"Signal definition {signal_id!r}/{spec_version!r} is not deployed")
     if row[0] is not True:
-        raise RuntimeError(
-            f"Signal definition {signal_id!r}/{spec_version!r} is not current"
-        )
+        raise RuntimeError(f"Signal definition {signal_id!r}/{spec_version!r} is not current")
 
 
 def _start_run(
@@ -73,13 +69,8 @@ def _start_run(
 
 
 def _finish_run(conn, settings: Settings, run_id: int, **fields) -> None:
-    assignments = [
-        sql.SQL("{} = %s").format(sql.Identifier(column))
-        for column in fields
-    ]
-    query = sql.SQL(
-        "UPDATE {} SET finished_at = now(), {} WHERE run_id = %s"
-    ).format(
+    assignments = [sql.SQL("{} = %s").format(sql.Identifier(column)) for column in fields]
+    query = sql.SQL("UPDATE {} SET finished_at = now(), {} WHERE run_id = %s").format(
         qualified_identifier(settings.signal_run_table),
         sql.SQL(", ").join(assignments),
     )
@@ -95,11 +86,7 @@ def _to_records(
     records = []
     for timestamp, row in frame.iterrows():
         diagnostics = {
-            column: (
-                bool(row[column])
-                if frame[column].dtype == bool
-                else float(row[column])
-            )
+            column: (bool(row[column]) if frame[column].dtype == bool else float(row[column]))
             for column in DIAGNOSTIC_COLUMNS
         }
         records.append(
@@ -260,4 +247,3 @@ def validate_published_signal(
         "obs_date": signal_date,
         "value": float(latest_value),
     }
-

@@ -2,15 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import sys
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional
-
-
-DAGS_ROOT = str(Path(__file__).resolve().parent.parent)
-if DAGS_ROOT not in sys.path:
-    sys.path.insert(0, DAGS_ROOT)
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import ccxt.async_support as ccxt
 from airflow import DAG
@@ -18,7 +12,8 @@ from airflow.decorators import task
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.cmc_top30_backfill import (
+from plugins.common.config import load_yaml_config
+from plugins.crypto.cmc_top30_backfill import (
     CmcBackfillJob,
     build_jobs,
     deserialize_job,
@@ -31,14 +26,14 @@ from plugins.utils.cmc_top30_backfill import (
     upsert_checkpoint,
     upsert_ohlcv_page,
 )
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.ohlcv_aggregate import aggregate_ohlcv_window
-from plugins.utils.ohlcv_sync import (
+from plugins.crypto.ohlcv_aggregate import aggregate_ohlcv_window
+from plugins.crypto.ohlcv_sync import (
     gateio_retry_since_ms,
     is_gateio_lookback_error,
     iter_ohlcv_pages,
 )
 
+LOG = logging.getLogger(__name__)
 
 ROOT_CONFIG = load_yaml_config("crypto_configs/cmc_top30_universe.yml")
 CONFIG = ROOT_CONFIG["backfill_cmc_top30_historical_data_dag"]
@@ -65,16 +60,16 @@ class OhlcvUnavailableError(RuntimeError):
 
 
 def _last_closed_boundary_ms(now: datetime) -> int:
-    now_ms = int(now.astimezone(timezone.utc).timestamp() * 1000)
+    now_ms = int(now.astimezone(UTC).timestamp() * 1000)
     return (now_ms // TIMEFRAME_MS) * TIMEFRAME_MS
 
 
-def _min_datetime(*values: Optional[datetime]) -> Optional[datetime]:
+def _min_datetime(*values: datetime | None) -> datetime | None:
     present = [value for value in values if value is not None]
     return min(present) if present else None
 
 
-def _max_datetime(*values: Optional[datetime]) -> Optional[datetime]:
+def _max_datetime(*values: datetime | None) -> datetime | None:
     present = [value for value in values if value is not None]
     return max(present) if present else None
 
@@ -83,14 +78,14 @@ def _load_existing_bounds(
     conn,
     *,
     job: CmcBackfillJob,
-) -> tuple[Optional[datetime], Optional[datetime]]:
+) -> tuple[datetime | None, datetime | None]:
     with conn.cursor() as cursor:
         cursor.execute(
             f"""
             SELECT
                 to_timestamp(MIN(timestamp) / 1000.0),
                 to_timestamp(MAX(timestamp) / 1000.0)
-            FROM {DB_CFG['ohlcv_table']}
+            FROM {DB_CFG["ohlcv_table"]}
             WHERE symbol = %s
               AND exchange = %s
               AND timestamp >= %s
@@ -107,7 +102,7 @@ def _load_existing_bounds(
     return row[0], row[1]
 
 
-async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
+async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> dict[str, Any]:
     runtime_first_at, runtime_last_at = _load_existing_bounds(conn, job=job)
     requested_start_ms = int(job.requested_from.timestamp() * 1000)
     if runtime_last_at is not None:
@@ -116,7 +111,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
             int(runtime_last_at.timestamp() * 1000) + TIMEFRAME_MS,
         )
     requested_end_ms = int(job.requested_to.timestamp() * 1000)
-    closed_boundary_ms = _last_closed_boundary_ms(datetime.now(timezone.utc))
+    closed_boundary_ms = _last_closed_boundary_ms(datetime.now(UTC))
     end_ms = min(requested_end_ms, closed_boundary_ms)
     if end_ms <= requested_start_ms:
         return {
@@ -136,10 +131,10 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
     ccxt_pair = f"{job.symbol}/{QUOTE}"
     exchange = exchange_class({"enableRateLimit": True})
     total_rows = 0
-    new_first_at: Optional[datetime] = None
-    new_last_at: Optional[datetime] = None
+    new_first_at: datetime | None = None
+    new_last_at: datetime | None = None
 
-    def _commit_rows(normalized: List[Dict[str, Any]]) -> None:
+    def _commit_rows(normalized: list[dict[str, Any]]) -> None:
         nonlocal total_rows, new_first_at, new_last_at
         if not normalized:
             return
@@ -187,7 +182,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
         if job.exchange == "bybit":
             # Bybit paginates newest-to-oldest; commit only after all backward pages
             # succeed so a mid-fetch crash never advances MAX(timestamp) past missing history.
-            collected: List[List[Any]] = []
+            collected: list[list[Any]] = []
             async for page in pages:
                 collected.extend(page)
             normalized_all = normalize_ohlcv_page(
@@ -197,7 +192,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
                 closed_before_ms=closed_boundary_ms,
             )
             for offset in range(0, len(normalized_all), BATCH_LIMIT):
-                _commit_rows(normalized_all[offset:offset + BATCH_LIMIT])
+                _commit_rows(normalized_all[offset : offset + BATCH_LIMIT])
             return
 
         async for page in pages:
@@ -229,7 +224,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
                 max_points=max(1, GATEIO_MAX_POINTS - 5),
             )
             if retry_since_ms < end_ms:
-                logging.warning(
+                LOG.warning(
                     "Gate.io lookback limit for %s %s (since=%s). Retrying from since=%s",
                     job.exchange,
                     job.symbol,
@@ -243,9 +238,7 @@ async def _fetch_and_store_ohlcv(conn, job: CmcBackfillJob) -> Dict[str, Any]:
     actual_from = _min_datetime(job.existing_first_at, runtime_first_at, new_first_at)
     actual_to = _max_datetime(job.existing_last_at, runtime_last_at, new_last_at)
     if total_rows == 0 and actual_from is None:
-        raise OhlcvUnavailableError(
-            f"{job.exchange} returned no closed candles for {ccxt_pair}"
-        )
+        raise OhlcvUnavailableError(f"{job.exchange} returned no closed candles for {ccxt_pair}")
 
     # A prior task attempt may already have committed one or more 3m pages before
     # a later API or aggregate error. Include that committed prefix in the
@@ -270,17 +263,17 @@ def _rebuild_aggregates(
     conn,
     *,
     job: CmcBackfillJob,
-    new_from: Optional[datetime],
-    new_to: Optional[datetime],
-    closed_boundary_ms: Optional[int] = None,
-) -> Dict[str, int]:
+    new_from: datetime | None,
+    new_to: datetime | None,
+    closed_boundary_ms: int | None = None,
+) -> dict[str, int]:
     if new_from is None or new_to is None:
         return {}
     if closed_boundary_ms is None:
-        closed_boundary_ms = _last_closed_boundary_ms(datetime.now(timezone.utc))
+        closed_boundary_ms = _last_closed_boundary_ms(datetime.now(UTC))
     first_ts_ms = int(new_from.timestamp() * 1000)
     last_ts_ms = int(new_to.timestamp() * 1000)
-    counts: Dict[str, int] = {}
+    counts: dict[str, int] = {}
     for target in AGGREGATE_CFG:
         bucket_ms = int(target["bucket_minutes"]) * 60 * 1000
         aggregate_start_ms = (first_ts_ms // bucket_ms) * bucket_ms
@@ -309,20 +302,17 @@ def _rebuild_aggregates(
 with DAG(
     dag_id="backfill_cmc_top30_historical_data_dag",
     description=(
-        "Backfill CMC Top 50 3m OHLCV by canonical symbol and exchange "
-        "using legacy cmc_top30 names"
+        "Backfill CMC Top 50 3m OHLCV by canonical symbol and exchange using legacy cmc_top30 names"
     ),
     default_args={
         "owner": "crypto-data",
         "depends_on_past": False,
         "retries": 1,
         "retry_delay": timedelta(minutes=5),
-        "execution_timeout": timedelta(
-            hours=int(CONFIG.get("execution_timeout_hours", 24))
-        ),
+        "execution_timeout": timedelta(hours=int(CONFIG.get("execution_timeout_hours", 24))),
     },
-    schedule_interval=CONFIG.get("schedule", CONFIG.get("repair_schedule")),
-    start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+    schedule=CONFIG.get("schedule", CONFIG.get("repair_schedule")),
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_tasks=TASK_CONCURRENCY,
     max_active_runs=1,
@@ -338,16 +328,14 @@ with DAG(
 ) as dag:
 
     @task
-    def prepare_jobs() -> List[Dict[str, Any]]:
+    def prepare_jobs() -> list[dict[str, Any]]:
         context = get_current_context()
         dag_run = context.get("dag_run")
-        conf = normalize_backfill_conf(
-            dict(dag_run.conf or {}) if dag_run and dag_run.conf else {}
-        )
-        now = datetime.now(timezone.utc)
+        conf = normalize_backfill_conf(dict(dag_run.conf or {}) if dag_run and dag_run.conf else {})
+        now = datetime.now(UTC)
         closed_boundary = datetime.fromtimestamp(
             _last_closed_boundary_ms(now) / 1000,
-            tz=timezone.utc,
+            tz=UTC,
         )
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
@@ -402,11 +390,11 @@ with DAG(
                 "Large CMC Top 50 backfill requires confirm_large_backfill=true: "
                 f"estimated_candles={estimate} limit={auto_limit}"
             )
-        logging.info("Prepared %s jobs; estimated 3m candles=%s", len(jobs), estimate)
+        LOG.info("Prepared %s jobs; estimated 3m candles=%s", len(jobs), estimate)
         return [serialize_job(job) for job in jobs]
 
     @task(pool=POOL_NAME)
-    def run_job(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    def run_job(payload: Mapping[str, Any]) -> dict[str, Any]:
         job = deserialize_job(payload)
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
@@ -467,7 +455,7 @@ with DAG(
             conn.close()
 
     @task(trigger_rule="all_done")
-    def report_coverage() -> Dict[str, int]:
+    def report_coverage() -> dict[str, int]:
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
         try:
@@ -481,7 +469,7 @@ with DAG(
                     """
                 )
                 report = {str(status): int(count) for status, count in cursor.fetchall()}
-                logging.info("CMC Top 50 data coverage: %s", report)
+                LOG.info("CMC Top 50 data coverage: %s", report)
                 return report
         finally:
             conn.close()

@@ -9,10 +9,10 @@ Hybrid calendar model:
 
 from __future__ import annotations
 
+import os
+from collections.abc import Iterable
 from datetime import date, timedelta
 from functools import lru_cache
-import os
-from typing import Dict, Iterable, Optional, Set, Tuple
 
 import pandas as pd
 
@@ -69,7 +69,7 @@ _DEFAULT_SUFFIX_TO_CALENDAR = {
 }
 
 
-def _safe_parse_date(raw) -> Optional[date]:
+def _safe_parse_date(raw) -> date | None:
     try:
         ts = pd.Timestamp(raw)
         if pd.isna(ts):
@@ -98,7 +98,7 @@ def _last_weekday(year: int, month: int, weekday: int) -> date:
     return d
 
 
-def _midsummer_eve(year: int) -> Optional[date]:
+def _midsummer_eve(year: int) -> date | None:
     """
     Return Nordic Midsummer Eve (Friday between Jun 19 and Jun 25).
     """
@@ -109,7 +109,7 @@ def _midsummer_eve(year: int) -> Optional[date]:
     return None
 
 
-def _easter_related(year: int) -> Dict[str, Optional[date]]:
+def _easter_related(year: int) -> dict[str, date | None]:
     if easter is None:
         return {
             "easter_sunday": None,
@@ -130,7 +130,7 @@ def _easter_related(year: int) -> Dict[str, Optional[date]]:
     }
 
 
-def _year_date_set(year: int, days: Iterable[Optional[date]]) -> Set[date]:
+def _year_date_set(year: int, days: Iterable[date | None]) -> set[date]:
     out = set()
     for d in days:
         if isinstance(d, date) and d.year == year:
@@ -138,7 +138,7 @@ def _year_date_set(year: int, days: Iterable[Optional[date]]) -> Set[date]:
     return out
 
 
-def _country_holidays(country: str, year: int, subdiv: Optional[str] = None) -> Set[date]:
+def _country_holidays(country: str, year: int, subdiv: str | None = None) -> set[date]:
     if py_holidays is None:
         return set()
     try:
@@ -155,7 +155,7 @@ def _load_yaml(path: str) -> dict:
     if yaml is None or not os.path.exists(path):
         return {}
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
             if isinstance(data, dict):
                 return data
@@ -165,7 +165,7 @@ def _load_yaml(path: str) -> dict:
 
 
 @lru_cache(maxsize=1)
-def _config_suffix_mapping() -> Dict[str, str]:
+def _config_suffix_mapping() -> dict[str, str]:
     cfg = _load_yaml(_EXCHANGE_OVERRIDES_PATH)
     suffix_to_calendar = dict(_DEFAULT_SUFFIX_TO_CALENDAR)
     user_map = (cfg or {}).get("suffix_to_calendar", {})
@@ -179,9 +179,11 @@ def _config_suffix_mapping() -> Dict[str, str]:
 
 
 @lru_cache(maxsize=1)
-def _calendar_defaults() -> Tuple[str, str]:
+def _calendar_defaults() -> tuple[str, str]:
     cfg = _load_yaml(_EXCHANGE_OVERRIDES_PATH)
-    master = str((cfg or {}).get("master_calendar", MASTER_CALENDAR)).strip().lower() or MASTER_CALENDAR
+    master = (
+        str((cfg or {}).get("master_calendar", MASTER_CALENDAR)).strip().lower() or MASTER_CALENDAR
+    )
     fallback = str((cfg or {}).get("fallback_calendar", master)).strip().lower() or master
     return master, fallback
 
@@ -194,9 +196,9 @@ def _master_run_policy_cfg() -> str:
 
 
 @lru_cache(maxsize=1)
-def _year_exception_index() -> Dict[str, Dict[int, Dict[str, Set[date]]]]:
+def _year_exception_index() -> dict[str, dict[int, dict[str, set[date]]]]:
     raw = _load_yaml(_YEAR_EXCEPTIONS_PATH)
-    result: Dict[str, Dict[int, Dict[str, Set[date]]]] = {}
+    result: dict[str, dict[int, dict[str, set[date]]]] = {}
     calendars = (raw or {}).get("calendars", {})
     if not isinstance(calendars, dict):
         return result
@@ -223,10 +225,10 @@ def _year_exception_index() -> Dict[str, Dict[int, Dict[str, Set[date]]]]:
 
 
 def resolve_calendar_key(
-    ticker: Optional[str] = None,
-    suffix: Optional[str] = None,
-    exchange: Optional[str] = None,
-    default: Optional[str] = None,
+    ticker: str | None = None,
+    suffix: str | None = None,
+    exchange: str | None = None,
+    default: str | None = None,
 ) -> str:
     """
     Resolve calendar key from ticker/suffix/exchange.
@@ -249,7 +251,7 @@ def resolve_calendar_key(
     return str(mapped or fallback_key).strip().lower()
 
 
-def _manual_euronext_core(year: int) -> Set[date]:
+def _manual_euronext_core(year: int) -> set[date]:
     er = _easter_related(year)
     return _year_date_set(
         year,
@@ -263,7 +265,7 @@ def _manual_euronext_core(year: int) -> Set[date]:
     )
 
 
-def _manual_xetra(year: int) -> Set[date]:
+def _manual_xetra(year: int) -> set[date]:
     er = _easter_related(year)
     return _year_date_set(
         year,
@@ -280,7 +282,7 @@ def _manual_xetra(year: int) -> Set[date]:
     )
 
 
-def _manual_milan(year: int) -> Set[date]:
+def _manual_milan(year: int) -> set[date]:
     er = _easter_related(year)
     return _year_date_set(
         year,
@@ -298,7 +300,7 @@ def _manual_milan(year: int) -> Set[date]:
     )
 
 
-def _manual_oslo(year: int) -> Set[date]:
+def _manual_oslo(year: int) -> set[date]:
     er = _easter_related(year)
     return _year_date_set(
         year,
@@ -319,13 +321,13 @@ def _manual_oslo(year: int) -> Set[date]:
     )
 
 
-def _manual_dublin_exchange_adjustments(year: int) -> Set[date]:
+def _manual_dublin_exchange_adjustments(year: int) -> set[date]:
     """
     Exchange-specific supplement for Dublin (Euronext Dublin):
     - Irish May Bank Holiday (first Monday in May)
     - St Stephen's Day closure/substitute
     """
-    out: Set[date] = set()
+    out: set[date] = set()
     out.add(_nth_weekday(year, 5, 0, 1))  # first Monday in May
 
     dec26 = date(year, 12, 26)
@@ -338,7 +340,7 @@ def _manual_dublin_exchange_adjustments(year: int) -> Set[date]:
     return {d for d in out if d.weekday() < 5}
 
 
-def _manual_copenhagen(year: int) -> Set[date]:
+def _manual_copenhagen(year: int) -> set[date]:
     """
     Nasdaq Copenhagen full-closure rules.
     """
@@ -352,7 +354,7 @@ def _manual_copenhagen(year: int) -> Set[date]:
             er["easter_monday"],
             er["ascension_day"],
             er["whit_monday"],
-            date(year, 6, 5),    # Constitution Day
+            date(year, 6, 5),  # Constitution Day
             date(year, 12, 24),
             date(year, 12, 25),
             date(year, 12, 26),
@@ -370,7 +372,7 @@ def _manual_copenhagen(year: int) -> Set[date]:
     return {d for d in out if d.weekday() < 5}
 
 
-def _manual_stockholm(year: int) -> Set[date]:
+def _manual_stockholm(year: int) -> set[date]:
     """
     Nasdaq Stockholm full-closure rules.
     """
@@ -379,7 +381,7 @@ def _manual_stockholm(year: int) -> Set[date]:
         year,
         [
             date(year, 1, 1),
-            date(year, 1, 6),    # Epiphany
+            date(year, 1, 6),  # Epiphany
             er["good_friday"],
             er["easter_monday"],
             date(year, 5, 1),
@@ -393,7 +395,7 @@ def _manual_stockholm(year: int) -> Set[date]:
     )
 
 
-def _manual_helsinki(year: int) -> Set[date]:
+def _manual_helsinki(year: int) -> set[date]:
     """
     Nasdaq Helsinki full-closure rules.
     """
@@ -402,7 +404,7 @@ def _manual_helsinki(year: int) -> Set[date]:
         year,
         [
             date(year, 1, 1),
-            date(year, 1, 6),    # Epiphany
+            date(year, 1, 6),  # Epiphany
             er["good_friday"],
             er["easter_monday"],
             date(year, 5, 1),
@@ -416,7 +418,7 @@ def _manual_helsinki(year: int) -> Set[date]:
     )
 
 
-def _manual_vienna(year: int) -> Set[date]:
+def _manual_vienna(year: int) -> set[date]:
     """
     Vienna exchange full-closure rules.
     """
@@ -436,7 +438,7 @@ def _manual_vienna(year: int) -> Set[date]:
     )
 
 
-def _manual_warsaw(year: int) -> Set[date]:
+def _manual_warsaw(year: int) -> set[date]:
     """
     Warsaw exchange full-closure rules.
     """
@@ -448,13 +450,13 @@ def _manual_warsaw(year: int) -> Set[date]:
         year,
         [
             date(year, 1, 1),
-            date(year, 1, 6),    # Epiphany
+            date(year, 1, 6),  # Epiphany
             er["good_friday"],
             er["easter_monday"],
             date(year, 5, 1),
             corpus_christi,
-            date(year, 8, 15),   # Assumption Day
-            date(year, 11, 1),   # All Saints
+            date(year, 8, 15),  # Assumption Day
+            date(year, 11, 1),  # All Saints
             date(year, 11, 11),  # Independence Day
             date(year, 12, 24),
             date(year, 12, 25),
@@ -464,7 +466,7 @@ def _manual_warsaw(year: int) -> Set[date]:
     )
 
 
-def _manual_dublin(year: int) -> Set[date]:
+def _manual_dublin(year: int) -> set[date]:
     """
     Euronext Dublin baseline = Euronext core + Dublin exchange supplements.
     """
@@ -473,7 +475,7 @@ def _manual_dublin(year: int) -> Set[date]:
     return out
 
 
-def _manual_swiss(year: int) -> Set[date]:
+def _manual_swiss(year: int) -> set[date]:
     """
     SIX Swiss Exchange full-closure rules.
     """
@@ -482,7 +484,7 @@ def _manual_swiss(year: int) -> Set[date]:
         year,
         [
             date(year, 1, 1),
-            date(year, 1, 2),    # Berchtold's Day
+            date(year, 1, 2),  # Berchtold's Day
             er["good_friday"],
             er["easter_monday"],
             date(year, 5, 1),
@@ -495,7 +497,7 @@ def _manual_swiss(year: int) -> Set[date]:
     )
 
 
-def _manual_madrid(year: int) -> Set[date]:
+def _manual_madrid(year: int) -> set[date]:
     """
     BME Madrid full-closure rules.
     Keep full closures only; 24/31 Dec are early close (not full close).
@@ -515,17 +517,19 @@ def _manual_madrid(year: int) -> Set[date]:
     return {d for d in out if d.weekday() < 5}
 
 
-def _holiday_set_with_weekday_filter(country: str, year: int, subdiv: Optional[str] = None) -> Set[date]:
+def _holiday_set_with_weekday_filter(
+    country: str, year: int, subdiv: str | None = None
+) -> set[date]:
     return {d for d in _country_holidays(country, year, subdiv=subdiv) if d.weekday() < 5}
 
 
-def _manual_us_nyse(year: int) -> Set[date]:
+def _manual_us_nyse(year: int) -> set[date]:
     er = _easter_related(year)
     out = {
-        _nth_weekday(year, 1, 0, 3),   # MLK Day
-        _nth_weekday(year, 2, 0, 3),   # Presidents' Day
-        _last_weekday(year, 5, 0),     # Memorial Day
-        _nth_weekday(year, 9, 0, 1),   # Labor Day
+        _nth_weekday(year, 1, 0, 3),  # MLK Day
+        _nth_weekday(year, 2, 0, 3),  # Presidents' Day
+        _last_weekday(year, 5, 0),  # Memorial Day
+        _nth_weekday(year, 9, 0, 1),  # Labor Day
         _nth_weekday(year, 11, 3, 4),  # Thanksgiving
     }
     out.add(date(year, 1, 1))
@@ -584,9 +588,8 @@ def _calendar_holidays_for_year(calendar_key: str, year: int) -> frozenset[date]
 
     # If holidays package is unavailable, keep deterministic manual fallback
     # for keys that would otherwise become empty.
-    if not days and py_holidays is None:
-        if ck in {"swiss", "madrid", "lse"}:
-            days = _manual_euronext_core(year)
+    if (not days and py_holidays is None) and (ck in {"swiss", "madrid", "lse"}):
+        days = _manual_euronext_core(year)
 
     exc = _year_exception_index().get(ck, {}).get(year, {})
     add_set = set(exc.get("add", set()))
@@ -595,7 +598,7 @@ def _calendar_holidays_for_year(calendar_key: str, year: int) -> frozenset[date]
     return frozenset(d for d in days if isinstance(d, date) and d.year == year)
 
 
-def is_trading_day(ts, calendar_key: Optional[str] = None) -> bool:
+def is_trading_day(ts, calendar_key: str | None = None) -> bool:
     d = pd.Timestamp(ts).normalize().date()
     if d.weekday() >= 5:
         return False
@@ -606,7 +609,7 @@ def is_trading_day(ts, calendar_key: Optional[str] = None) -> bool:
 def next_trading_day(
     ts,
     include_current: bool = True,
-    calendar_key: Optional[str] = None,
+    calendar_key: str | None = None,
 ) -> pd.Timestamp:
     """
     Return next trading day on/after ts (or strictly after when include_current=False).
@@ -625,7 +628,7 @@ def next_trading_day(
 def previous_trading_day(
     ts,
     include_current: bool = False,
-    calendar_key: Optional[str] = None,
+    calendar_key: str | None = None,
 ) -> pd.Timestamp:
     """
     Return previous trading day before ts (or on/before when include_current=True).
@@ -644,9 +647,9 @@ def previous_trading_day(
 def decision_window(
     trade_date,
     approach: str = "conservative",
-    calendar_key: Optional[str] = None,
+    calendar_key: str | None = None,
     cutoff_hour: int = 15,
-) -> Tuple[pd.Timestamp, pd.Timestamp]:
+) -> tuple[pd.Timestamp, pd.Timestamp]:
     """
     Return (window_start, window_end) for a trade date under given approach.
     - conservative: 00:00 prev_trading_day -> 00:00 trade_date
@@ -665,7 +668,7 @@ def decision_window(
     return start, end
 
 
-def available_calendar_keys() -> Set[str]:
+def available_calendar_keys() -> set[str]:
     out = set(_config_suffix_mapping().values())
     out.add(_calendar_defaults()[0])
     out.add(_calendar_defaults()[1])
@@ -676,7 +679,7 @@ def get_master_run_policy() -> str:
     return _master_run_policy_cfg()
 
 
-def is_master_run_day(ts, policy: Optional[str] = None) -> bool:
+def is_master_run_day(ts, policy: str | None = None) -> bool:
     """
     Evaluate whether a scheduler-triggered run should proceed.
 
@@ -692,7 +695,9 @@ def is_master_run_day(ts, policy: Optional[str] = None) -> bool:
     if pol == "euronext_core_strict":
         return is_trading_day(ts, calendar_key="euronext_core")
     if pol == "xetra_or_euronext_core_open":
-        return is_trading_day(ts, calendar_key="xetra") or is_trading_day(ts, calendar_key="euronext_core")
+        return is_trading_day(ts, calendar_key="xetra") or is_trading_day(
+            ts, calendar_key="euronext_core"
+        )
     if pol == "union_of_active_exchanges":
         keys = available_calendar_keys()
         if not keys:
@@ -705,7 +710,7 @@ def is_master_run_day(ts, policy: Optional[str] = None) -> bool:
 def previous_master_run_day(
     ts,
     include_current: bool = False,
-    policy: Optional[str] = None,
+    policy: str | None = None,
 ) -> pd.Timestamp:
     """
     Return previous date that satisfies master run policy.
@@ -723,7 +728,7 @@ def previous_master_run_day(
 def next_master_run_day(
     ts,
     include_current: bool = True,
-    policy: Optional[str] = None,
+    policy: str | None = None,
 ) -> pd.Timestamp:
     """
     Return next date that satisfies master run policy.

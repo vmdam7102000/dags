@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 import ipaddress
 import random
 import socket
 import threading
 import time
-from typing import Any, Dict, Tuple
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 
 
 class RemoteError(Exception):
-    def __init__(self, code: str, *, status: int | None = None, response: Any = None, retry_after: float | None = None):
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        response: Any = None,
+        retry_after: float | None = None,
+    ):
         super().__init__(code)
         self.code = code
         self.status = status
@@ -30,7 +37,7 @@ def retry_delay(headers, attempt: int, *, max_wait: float = 300.0) -> float:
         delay = float(value)
     except ValueError:
         try:
-            delay = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+            delay = (parsedate_to_datetime(value) - datetime.now(UTC)).total_seconds()
         except (TypeError, ValueError, OverflowError):
             delay = min(2**attempt, 30) + random.uniform(0.0, 0.5)
     if delay > max_wait:
@@ -69,10 +76,9 @@ def request_json(
         if response.status_code == 429 and not retry_rate_limit:
             delay = retry_delay(response.headers, 0) if "retry-after" in response.headers else None
             raise RemoteError("http_429", status=429, response=diagnostic, retry_after=delay)
-        if response.status_code == 429 or response.status_code >= 500:
-            if attempt < retries:
-                sleep(retry_delay(response.headers, attempt))
-                continue
+        if (response.status_code == 429 or response.status_code >= 500) and (attempt < retries):
+            sleep(retry_delay(response.headers, attempt))
+            continue
         if not response.is_success:
             raise RemoteError(
                 f"http_{response.status_code}", status=response.status_code, response=diagnostic
@@ -120,8 +126,7 @@ def url_identity(url: str) -> str | None:
     query = [
         (key, value)
         for key, value in parse_qsl(parts.query, keep_blank_values=True)
-        if not key.lower().startswith("utm_")
-        and key.lower() not in {"gclid", "fbclid", "msclkid"}
+        if not key.lower().startswith("utm_") and key.lower() not in {"gclid", "fbclid", "msclkid"}
     ]
     return urlunsplit((parts.scheme, netloc, parts.path or "/", urlencode(query), ""))
 
@@ -147,7 +152,7 @@ class PublicWebTransport(httpx.HTTPTransport):
         super().__init__(*args, **kwargs)
         self._dns_cache_ttl = max(0.0, float(dns_cache_ttl))
         self._dns_lock = threading.Lock()
-        self._dns_cache: Dict[Tuple[str, int | None], Tuple[float, str]] = {}
+        self._dns_cache: dict[tuple[str, int | None], tuple[float, str]] = {}
 
     def _resolve_pinned_ip(self, host: str, port: int | None) -> str:
         key = (host.lower(), port)

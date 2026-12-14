@@ -1,8 +1,9 @@
 """Alert message formatting and Telegram digest packing."""
+
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from plugins.data_alerts.state import CheckResult, notification_kind
@@ -16,14 +17,14 @@ def _truncate_utf16(text: str, limit: int) -> str:
     if _utf16_units(text) <= limit:
         return text
     if limit <= 1:
-        return "…"[:max(0, limit)]
-    return text.encode("utf-16-le")[:(limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
+        return "…"[: max(0, limit)]
+    return text.encode("utf-16-le")[: (limit - 1) * 2].decode("utf-16-le", errors="ignore") + "…"
 
 
 def _local_time(value, timezone: str) -> str:
     if value is None:
         return "n/a"
-    if isinstance(value, (int, float)):
+    if isinstance(value, int | float):
         value = datetime.fromtimestamp(value / 1000, ZoneInfo("UTC"))
     return value.astimezone(ZoneInfo(timezone)).strftime("%Y-%m-%d %H:%M:%S %z")
 
@@ -41,7 +42,9 @@ def format_result(result: CheckResult, kind: str, timezone: str) -> str:
     entity = _entity_label(result)
     lines = [f"[{labels[kind]}] {details.get('timeframe', result.dataset)} | {entity}"]
     count = details.get("missing_count")
-    lines.append(f"Thiếu: {count if count is not None else 'chưa có dữ liệu'} nến; {details.get('reason', '')}")
+    lines.append(
+        f"Thiếu: {count if count is not None else 'chưa có dữ liệu'} nến; {details.get('reason', '')}"
+    )
     if details.get("start_ms") is not None:
         lines.append(
             f"Khoảng kiểm tra [đầu, cuối): {_local_time(details['start_ms'], timezone)}"
@@ -128,15 +131,21 @@ def _pack_compact_messages(
     entries: list[str] = []
     covered: list[CheckResult] = []
 
+    def _entry_for_page(
+        result: CheckResult, kind: str, page_idx: int, remaining_after: int, prefix: str
+    ) -> str:
+        reserve = (
+            _utf16_units(footer_max) + 1
+            if page_idx == max_messages - 1 and remaining_after > 0
+            else 0
+        )
+        limit = max(64, max_chars - _utf16_units(prefix) - 2 - reserve)
+        return _truncate_utf16(_format_compact_result(result, kind, timezone), limit)
+
     for idx, (result, kind) in enumerate(prioritized):
         remaining_after = len(prioritized) - idx - 1
 
-        def _entry_for_page() -> str:
-            reserve = _utf16_units(footer_max) + 1 if page_idx == max_messages - 1 and remaining_after > 0 else 0
-            limit = max(64, max_chars - _utf16_units(prefix) - 2 - reserve)
-            return _truncate_utf16(_format_compact_result(result, kind, timezone), limit)
-
-        entry = _entry_for_page()
+        entry = _entry_for_page(result, kind, page_idx, remaining_after, prefix)
         if page_idx < max_messages - 1:
             candidate = prefix + "\n\n" + "\n".join(entries + [entry])
             if entries and _utf16_units(candidate) > max_chars:
@@ -144,7 +153,7 @@ def _pack_compact_messages(
                 page_idx += 1
                 prefix = header
                 entries, covered = [], []
-                entry = _entry_for_page()
+                entry = _entry_for_page(result, kind, page_idx, remaining_after, prefix)
 
         if page_idx == max_messages - 1:
             extra = [footer_max] if remaining_after > 0 else []
@@ -204,10 +213,17 @@ def build_messages(
     header = _truncate_utf16(header, max_chars // 3)
 
     detailed = _pack_detailed_messages(
-        items, header=header, timezone=timezone, max_chars=max_chars,
+        items,
+        header=header,
+        timezone=timezone,
+        max_chars=max_chars,
     )
     if max_messages is None or len(detailed) <= max_messages:
         return detailed
     return _pack_compact_messages(
-        items, header=header, timezone=timezone, max_chars=max_chars, max_messages=max_messages,
+        items,
+        header=header,
+        timezone=timezone,
+        max_chars=max_chars,
+        max_messages=max_messages,
     )

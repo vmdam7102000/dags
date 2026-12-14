@@ -4,6 +4,7 @@ Every public function accepts a psycopg2 connection so the DAGs use the same
 PostgresHook connection contract as other crypto jobs. No network call is made
 inside a transaction.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -12,7 +13,7 @@ import logging
 import random
 import re
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
@@ -46,8 +47,9 @@ def normalize_url(raw: str) -> str:
     path = parsed.path or "/"
     if path != "/":
         path = path.rstrip("/")
-    query = urlencode(sorted((k, v) for k, v in parse_qsl(parsed.query)
-                             if v and not _UTM.match(k)), doseq=True)
+    query = urlencode(
+        sorted((k, v) for k, v in parse_qsl(parsed.query) if v and not _UTM.match(k)), doseq=True
+    )
     return urlunparse((scheme, host, path, "", query, ""))
 
 
@@ -66,7 +68,9 @@ def _request_json(method: str, url: str, *, timeout: int, **kwargs: Any) -> dict
                 if attempt == 2:
                     raise RuntimeError(f"Provider returned HTTP {response.status_code}")
                 retry_after = response.headers.get("Retry-After", "")
-                delay = float(retry_after) if retry_after.isdigit() else 2 ** attempt + random.random()
+                delay = (
+                    float(retry_after) if retry_after.isdigit() else 2**attempt + random.random()
+                )
                 time.sleep(min(delay, 30))
                 continue
             if response.status_code >= 400:
@@ -78,7 +82,7 @@ def _request_json(method: str, url: str, *, timeout: int, **kwargs: Any) -> dict
         except (requests.Timeout, requests.ConnectionError):
             if attempt == 2:
                 raise RuntimeError("Provider transport failed after retries") from None
-            time.sleep(2 ** attempt + random.random())
+            time.sleep(2**attempt + random.random())
         except requests.exceptions.JSONDecodeError:
             raise ValueError("Provider returned invalid JSON") from None
     raise RuntimeError("Provider request failed")
@@ -95,9 +99,8 @@ def _published(item: dict, seen_at: datetime) -> tuple[datetime, bool]:
         try:
             dt = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
             if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc), key not in (
-                "article:published_time", "datePublished")
+                dt = dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC), key not in ("article:published_time", "datePublished")
         except ValueError:
             pass
     return seen_at, True
@@ -106,18 +109,33 @@ def _published(item: dict, seen_at: datetime) -> tuple[datetime, bool]:
 def fetch_cse(coin: str, name: str, cfg: dict, api_key: str, cx: str) -> list[dict]:
     if not api_key or not cx:
         raise ValueError("Missing Google CSE Airflow Variables")
-    sites = ("news.google.com", "reuters.com", "coindesk.com", "newsbtc.com",
-             "ambcrypto.com", "cointelegraph.com")
+    sites = (
+        "news.google.com",
+        "reuters.com",
+        "coindesk.com",
+        "newsbtc.com",
+        "ambcrypto.com",
+        "cointelegraph.com",
+    )
     query = f'"{name}" (' + " OR ".join(f"site:{s}" for s in sites) + ")"
     limit = min(int(cfg["max_results_per_coin"]), 100)
-    seen_at = datetime.now(timezone.utc)
+    seen_at = datetime.now(UTC)
     results = []
     for start in range(1, limit + 1, 10):
         payload = _request_json(
-            "GET", "https://www.googleapis.com/customsearch/v1",
+            "GET",
+            "https://www.googleapis.com/customsearch/v1",
             timeout=int(cfg["request_timeout_seconds"]),
-            params={"key": api_key, "cx": cx, "q": query, "num": min(10, limit - len(results)),
-                    "start": start, "sort": "date", "lr": "lang_en", "dateRestrict": "d1"},
+            params={
+                "key": api_key,
+                "cx": cx,
+                "q": query,
+                "num": min(10, limit - len(results)),
+                "start": start,
+                "sort": "date",
+                "lr": "lang_en",
+                "dateRestrict": "d1",
+            },
         )
         page = payload.get("items") or []
         if not page:
@@ -125,17 +143,31 @@ def fetch_cse(coin: str, name: str, cfg: dict, api_key: str, cx: str) -> list[di
         for item in page:
             if item.get("link"):
                 pub, inferred = _published(item, seen_at)
-                results.append({"url": item["link"], "title": item.get("title"),
-                                "snippet": item.get("snippet"), "source": item.get("displayLink"),
-                                "language": "en", "published_at": pub,
-                                "published_at_inferred": inferred, "meta": item})
+                results.append(
+                    {
+                        "url": item["link"],
+                        "title": item.get("title"),
+                        "snippet": item.get("snippet"),
+                        "source": item.get("displayLink"),
+                        "language": "en",
+                        "published_at": pub,
+                        "published_at_inferred": inferred,
+                        "meta": item,
+                    }
+                )
     return results
 
 
 def _snapshot(item: dict, symbol: str, name: str, version: str) -> dict:
-    return {"coin_symbol": symbol, "coin_name": name, "title": item.get("title") or "",
-            "snippet": item.get("snippet") or "", "source": item.get("source") or "",
-            "classifier_version": version, "prompt_hash": sha256(SYSTEM_PROMPT)}
+    return {
+        "coin_symbol": symbol,
+        "coin_name": name,
+        "title": item.get("title") or "",
+        "snippet": item.get("snippet") or "",
+        "source": item.get("source") or "",
+        "classifier_version": version,
+        "prompt_hash": sha256(SYSTEM_PROMPT),
+    }
 
 
 def register_candidates(conn, symbol: str, name: str, items: list[dict], cfg: dict) -> int:
@@ -163,9 +195,17 @@ def register_candidates(conn, symbol: str, name: str, items: list[dict], cfg: di
                           published_at_inferred=news_articles.published_at_inferred
                               AND EXCLUDED.published_at_inferred
                         RETURNING id""",
-                    (url, sha256(url), item.get("title"), item.get("snippet"),
-                     item.get("source"), item.get("language"), item["published_at"],
-                     item["published_at_inferred"], Json(item.get("meta"))),
+                    (
+                        url,
+                        sha256(url),
+                        item.get("title"),
+                        item.get("snippet"),
+                        item.get("source"),
+                        item.get("language"),
+                        item["published_at"],
+                        item["published_at_inferred"],
+                        Json(item.get("meta")),
+                    ),
                 )
                 news_id = cur.fetchone()[0]
                 cur.execute(
@@ -174,9 +214,16 @@ def register_candidates(conn, symbol: str, name: str, items: list[dict], cfg: di
                          input_hash,input_snapshot)
                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (news_id,coin_symbol,classifier_version,input_hash) DO NOTHING""",
-                    (news_id, symbol, name, cfg["classifier_version"], cfg["model"],
-                     sha256(SYSTEM_PROMPT),
-                     input_hash, Json(snapshot)),
+                    (
+                        news_id,
+                        symbol,
+                        name,
+                        cfg["classifier_version"],
+                        cfg["model"],
+                        sha256(SYSTEM_PROMPT),
+                        input_hash,
+                        Json(snapshot),
+                    ),
                 )
             conn.commit()
             inserted += 1
@@ -200,8 +247,12 @@ def queue_reclassification(conn, symbol: str, name: str, cfg: dict) -> int:
     conn.commit()
     count = 0
     for news_id, title, snippet, source in articles:
-        snapshot = _snapshot({"title": title, "snippet": snippet, "source": source},
-                             symbol, name, cfg["classifier_version"])
+        snapshot = _snapshot(
+            {"title": title, "snippet": snippet, "source": source},
+            symbol,
+            name,
+            cfg["classifier_version"],
+        )
         input_hash = sha256(json.dumps(snapshot, sort_keys=True, ensure_ascii=False))
         try:
             with conn.cursor() as cur:
@@ -211,9 +262,16 @@ def queue_reclassification(conn, symbol: str, name: str, cfg: dict) -> int:
                          input_hash,input_snapshot)
                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (news_id,coin_symbol,classifier_version,input_hash) DO NOTHING""",
-                    (news_id, symbol, name, cfg["classifier_version"], cfg["model"],
-                     sha256(SYSTEM_PROMPT),
-                     input_hash, Json(snapshot)),
+                    (
+                        news_id,
+                        symbol,
+                        name,
+                        cfg["classifier_version"],
+                        cfg["model"],
+                        sha256(SYSTEM_PROMPT),
+                        input_hash,
+                        Json(snapshot),
+                    ),
                 )
                 count += cur.rowcount
             conn.commit()
@@ -226,14 +284,21 @@ def queue_reclassification(conn, symbol: str, name: str, cfg: dict) -> int:
 def _classify(snapshot: dict, cfg: dict, api_key: str) -> dict:
     if not api_key:
         raise ValueError("Missing OpenRouter Airflow Variable")
-    payload = {"model": cfg["model"], "temperature": 0.2,
-               "response_format": {"type": "json_object"},
-               "messages": [{"role": "system", "content": SYSTEM_PROMPT},
-                            {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)}]}
+    payload = {
+        "model": cfg["model"],
+        "temperature": 0.2,
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(snapshot, ensure_ascii=False)},
+        ],
+    }
     data = _request_json(
-        "POST", "https://openrouter.ai/api/v1/chat/completions",
+        "POST",
+        "https://openrouter.ai/api/v1/chat/completions",
         timeout=int(cfg["request_timeout_seconds"]),
-        headers={"Authorization": f"Bearer {api_key}"}, json=payload,
+        headers={"Authorization": f"Bearer {api_key}"},
+        json=payload,
     )
     try:
         result = json.loads(data["choices"][0]["message"]["content"])
@@ -247,8 +312,13 @@ def _classify(snapshot: dict, cfg: dict, api_key: str) -> dict:
             raise ValueError("Invalid impact")
         if confidence is not None and not 0 <= float(confidence) <= 1:
             raise ValueError("Invalid confidence")
-        return {"relevant": relevant, "sentiment": sentiment, "impact": impact,
-                "confidence": confidence, "reason": str(result.get("reason") or "")}
+        return {
+            "relevant": relevant,
+            "sentiment": sentiment,
+            "impact": impact,
+            "confidence": confidence,
+            "reason": str(result.get("reason") or ""),
+        }
     except (KeyError, IndexError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("Invalid classification response") from exc
 
@@ -275,8 +345,14 @@ def classify_pending(conn, symbol: str, cfg: dict, api_key: str, cutoff: datetim
                         is_relevant=%s,sentiment=%s,impact=%s,confidence=%s,reason=%s,
                         classified_at=now(),attempts=attempts+1,last_error=NULL,updated_at=now()
                         WHERE id=%s AND status IN ('pending','failed')""",
-                    (result["relevant"], result["sentiment"], result["impact"],
-                     result["confidence"], result["reason"], sentiment_id),
+                    (
+                        result["relevant"],
+                        result["sentiment"],
+                        result["impact"],
+                        result["confidence"],
+                        result["reason"],
+                        sentiment_id,
+                    ),
                 )
             conn.commit()
         except Exception as exc:
@@ -295,8 +371,9 @@ def classify_pending(conn, symbol: str, cfg: dict, api_key: str, cutoff: datetim
     return len(work)
 
 
-def _latest_success_rows(conn, symbol: str, version: str, start: datetime,
-                         end: datetime, cutoff: datetime) -> list[dict]:
+def _latest_success_rows(
+    conn, symbol: str, version: str, start: datetime, end: datetime, cutoff: datetime
+) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
             f"""SELECT id,news_id,url,title,source,published_at,
@@ -316,14 +393,23 @@ def _latest_success_rows(conn, symbol: str, version: str, start: datetime,
         )
         rows = cur.fetchall()
     conn.commit()
-    names = ("sentiment_id", "id", "url", "title", "source", "published_at",
-             "published_at_inferred", "sentiment", "impact")
-    return [dict(zip(names, row)) for row in rows]
+    names = (
+        "sentiment_id",
+        "id",
+        "url",
+        "title",
+        "source",
+        "published_at",
+        "published_at_inferred",
+        "sentiment",
+        "impact",
+    )
+    return [dict(zip(names, row, strict=False)) for row in rows]
 
 
 def aggregate_coin(conn, symbol: str, cfg: dict, end: datetime) -> None:
     """Publish each fixed window only after all candidate work is resolved."""
-    cutoff = datetime.now(timezone.utc)
+    cutoff = datetime.now(UTC)
     for hours in (24, 168):
         start = end - timedelta(hours=hours)
         with conn.cursor() as cur:
@@ -356,15 +442,26 @@ def aggregate_coin(conn, symbol: str, cfg: dict, end: datetime) -> None:
                             neutral=EXCLUDED.neutral,n_total=EXCLUDED.n_total,
                             inferred_count=EXCLUDED.inferred_count,score=EXCLUDED.score,
                             data_cutoff_at=EXCLUDED.data_cutoff_at,computed_at=now()""",
-                    (symbol, start, end, cfg["classifier_version"], cfg["score_version"],
-                     cfg["model"], pos, neg, neu, len(rows), inferred,
-                     score_counts(pos, neg, neu), cutoff),
+                    (
+                        symbol,
+                        start,
+                        end,
+                        cfg["classifier_version"],
+                        cfg["score_version"],
+                        cfg["model"],
+                        pos,
+                        neg,
+                        neu,
+                        len(rows),
+                        inferred,
+                        score_counts(pos, neg, neu),
+                        cutoff,
+                    ),
                 )
             conn.commit()
         except Exception:
             conn.rollback()
             raise
-
 
 
 def report_coin(conn, symbol: str, cfg: dict, end: datetime, api_key: str) -> None:
@@ -383,17 +480,30 @@ def report_coin(conn, symbol: str, cfg: dict, end: datetime, api_key: str) -> No
             if not aggregate_row:
                 raise RuntimeError("Aggregate is not ready for report")
         conn.commit()
-        rows = _latest_success_rows(conn, symbol, cfg["classifier_version"],
-                                    start, end, aggregate_row[0])
-        rows.sort(key=lambda r: ({"high": 3, "medium": 2, "low": 1}[r["impact"]],
-                                 r["published_at"]), reverse=True)
+        rows = _latest_success_rows(
+            conn, symbol, cfg["classifier_version"], start, end, aggregate_row[0]
+        )
+        rows.sort(
+            key=lambda r: ({"high": 3, "medium": 2, "low": 1}[r["impact"]], r["published_at"]),
+            reverse=True,
+        )
         snapshot = [{**r, "published_at": r["published_at"].isoformat()} for r in rows[:40]]
         if not snapshot:
             continue
-        input_hash = sha256(json.dumps({"symbol": symbol, "start": start.isoformat(),
-                                       "end": end.isoformat(), "version": cfg["report_version"],
-                                       "model": cfg["model"], "prompt_hash": sha256(REPORT_PROMPT),
-                                       "sources": snapshot}, sort_keys=True))
+        input_hash = sha256(
+            json.dumps(
+                {
+                    "symbol": symbol,
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "version": cfg["report_version"],
+                    "model": cfg["model"],
+                    "prompt_hash": sha256(REPORT_PROMPT),
+                    "sources": snapshot,
+                },
+                sort_keys=True,
+            )
+        )
         with conn.cursor() as cur:
             cur.execute(
                 f"""SELECT 1 FROM {SCHEMA}.ai_longform_reports
@@ -406,15 +516,29 @@ def report_coin(conn, symbol: str, cfg: dict, end: datetime, api_key: str) -> No
         if exists:
             continue
         data = _request_json(
-            "POST", "https://openrouter.ai/api/v1/chat/completions",
+            "POST",
+            "https://openrouter.ai/api/v1/chat/completions",
             timeout=int(cfg["request_timeout_seconds"]),
             headers={"Authorization": f"Bearer {api_key}"},
-            json={"model": cfg["model"], "temperature": 0.3,
-                  "messages": [{"role": "system", "content": REPORT_PROMPT},
-                               {"role": "user", "content": json.dumps(
-                                   {"coin": symbol, "window_start": start.isoformat(),
-                                    "window_end": end.isoformat(), "news": snapshot},
-                                   ensure_ascii=False)}]},
+            json={
+                "model": cfg["model"],
+                "temperature": 0.3,
+                "messages": [
+                    {"role": "system", "content": REPORT_PROMPT},
+                    {
+                        "role": "user",
+                        "content": json.dumps(
+                            {
+                                "coin": symbol,
+                                "window_start": start.isoformat(),
+                                "window_end": end.isoformat(),
+                                "news": snapshot,
+                            },
+                            ensure_ascii=False,
+                        ),
+                    },
+                ],
+            },
         )
         try:
             markdown = data["choices"][0]["message"]["content"].strip()
@@ -433,10 +557,20 @@ def report_coin(conn, symbol: str, cfg: dict, end: datetime, api_key: str) -> No
                         VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         ON CONFLICT (coin_symbol,window_start,window_end,report_version,input_hash)
                         DO NOTHING""",
-                    (symbol, start, end, cfg["classifier_version"], cfg["report_version"],
-                     input_hash, cfg["model"], sha256(REPORT_PROMPT),
-                     markdown.replace("```", "``"),
-                     Json(snapshot), len(snapshot), tokens if isinstance(tokens, int) else None),
+                    (
+                        symbol,
+                        start,
+                        end,
+                        cfg["classifier_version"],
+                        cfg["report_version"],
+                        input_hash,
+                        cfg["model"],
+                        sha256(REPORT_PROMPT),
+                        markdown.replace("```", "``"),
+                        Json(snapshot),
+                        len(snapshot),
+                        tokens if isinstance(tokens, int) else None,
+                    ),
                 )
             conn.commit()
         except Exception:
@@ -448,15 +582,23 @@ def load_universe(conn, at: datetime) -> list[dict]:
     with conn.cursor() as cur:
         cur.execute(
             "SELECT symbol,name,cmc_id,snapshot_date FROM "
-            "raw_crypto_data.cmc_top30_universe_as_of(%s::timestamptz)", (at,),
+            "raw_crypto_data.cmc_top30_universe_as_of(%s::timestamptz)",
+            (at,),
         )
         rows = cur.fetchall()
     conn.commit()
     symbols = [str(row[0]).upper() for row in rows]
     if len(rows) != 50 or len(set(symbols)) != 50:
         raise RuntimeError("CMC Top 50 universe is missing or has ambiguous symbols")
-    return [{"symbol": symbol, "name": str(row[1]), "cmc_id": row[2],
-             "snapshot_date": row[3].isoformat()} for symbol, row in zip(symbols, rows)]
+    return [
+        {
+            "symbol": symbol,
+            "name": str(row[1]),
+            "cmc_id": row[2],
+            "snapshot_date": row[3].isoformat(),
+        }
+        for symbol, row in zip(symbols, rows, strict=False)
+    ]
 
 
 def validate_versions(conn, cfg: dict) -> None:
@@ -485,8 +627,11 @@ def restrict_universe(roster: list[dict], symbols: object) -> list[dict]:
     """Manual shadow runs may select a verified subset of the CMC Top 50."""
     if symbols is None:
         return roster
-    if not isinstance(symbols, list) or not symbols or any(
-            not isinstance(value, str) or not value.strip() for value in symbols):
+    if (
+        not isinstance(symbols, list)
+        or not symbols
+        or any(not isinstance(value, str) or not value.strip() for value in symbols)
+    ):
         raise ValueError("symbols must be a nonempty list of Top 50 symbols")
     requested = {value.strip().upper() for value in symbols}
     selected = [coin for coin in roster if coin["symbol"] in requested]
@@ -496,7 +641,9 @@ def restrict_universe(roster: list[dict], symbols: object) -> list[dict]:
 
 
 def advisory_key(symbol: str, version: str) -> int:
-    number = int.from_bytes(hashlib.sha256(f"crypto_news:{symbol}:{version}".encode()).digest()[:8], "big")
+    number = int.from_bytes(
+        hashlib.sha256(f"crypto_news:{symbol}:{version}".encode()).digest()[:8], "big"
+    )
     return number - (1 << 64) if number >= (1 << 63) else number
 
 
@@ -521,28 +668,45 @@ def apply_retention(conn, days: int = 90) -> dict:
     if days < 90:
         raise ValueError("News retention cannot be shorter than 90 days")
     with conn.cursor() as cur:
-        cur.execute(f"""SELECT COUNT(*) FROM {SCHEMA}.news_sentiments
+        cur.execute(
+            f"""SELECT COUNT(*) FROM {SCHEMA}.news_sentiments
             WHERE status IN ('pending','failed')
-              AND created_at < now() - (%s * interval '1 day')""", (days - 7,))
+              AND created_at < now() - (%s * interval '1 day')""",
+            (days - 7,),
+        )
         backlog = cur.fetchone()[0]
         if backlog:
             raise RuntimeError(f"{backlog} unresolved news items are near retention")
-        cur.execute(f"""DELETE FROM {SCHEMA}.ai_longform_reports
-            WHERE window_end < now() - (%s * interval '1 day')""", (days,))
+        cur.execute(
+            f"""DELETE FROM {SCHEMA}.ai_longform_reports
+            WHERE window_end < now() - (%s * interval '1 day')""",
+            (days,),
+        )
         reports = cur.rowcount
-        cur.execute(f"""DELETE FROM {SCHEMA}.news_sentiment_aggregates
-            WHERE window_end < now() - (%s * interval '1 day')""", (days,))
+        cur.execute(
+            f"""DELETE FROM {SCHEMA}.news_sentiment_aggregates
+            WHERE window_end < now() - (%s * interval '1 day')""",
+            (days,),
+        )
         aggregates = cur.rowcount
-        cur.execute(f"""DELETE FROM {SCHEMA}.news_sentiments
+        cur.execute(
+            f"""DELETE FROM {SCHEMA}.news_sentiments
             WHERE (status='succeeded' AND classified_at < now() - (%s * interval '1 day'))
                OR (status IN ('pending','failed') AND created_at < now() - (%s * interval '1 day'))""",
-            (days, days))
+            (days, days),
+        )
         sentiments = cur.rowcount
-        cur.execute(f"""DELETE FROM {SCHEMA}.news_articles a
+        cur.execute(
+            f"""DELETE FROM {SCHEMA}.news_articles a
             WHERE last_seen_at < now() - (%s * interval '1 day')
               AND NOT EXISTS (SELECT 1 FROM {SCHEMA}.news_sentiments s WHERE s.news_id=a.id)""",
-            (days,))
+            (days,),
+        )
         articles = cur.rowcount
     conn.commit()
-    return {"reports": reports, "aggregates": aggregates,
-            "sentiments": sentiments, "articles": articles}
+    return {
+        "reports": reports,
+        "aggregates": aggregates,
+        "sentiments": sentiments,
+        "articles": articles,
+    }

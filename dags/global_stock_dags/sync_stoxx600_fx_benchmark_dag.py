@@ -1,12 +1,12 @@
-# dags/global_stock_dags/sync_stoxx600_fx_benchmark_dag.py
 from __future__ import annotations
 
 import logging
 import math
 import time
 import urllib.parse
-from datetime import date, datetime, timedelta, timezone
-from typing import Any, Dict, List, Mapping, Tuple
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from airflow import DAG
@@ -16,13 +16,13 @@ from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.timetables.interval import CronDataIntervalTimetable
 
-from plugins.utils.api_utils import request_json
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.db_utils import insert_dynamic_records
+from plugins.common.config import load_yaml_config
+from plugins.common.database import insert_dynamic_records
+from plugins.common.http import request_json
 
-CONFIG = load_yaml_config("global_stock_configs/stoxx600_fx_benchmark.yml")[
-    "stoxx600_fx_benchmark"
-]
+LOG = logging.getLogger(__name__)
+
+CONFIG = load_yaml_config("global_stock_configs/stoxx600_fx_benchmark.yml")["stoxx600_fx_benchmark"]
 API_CFG = CONFIG["api"]
 FX_CFG = CONFIG["fx"]
 BENCHMARK_CFG = CONFIG["benchmark"]
@@ -30,7 +30,7 @@ DB_CFG = CONFIG["db"]
 SCHEDULE_TZ = CONFIG.get("timezone", "Europe/Paris")
 
 
-def _resolve_date_window(context: Mapping[str, Any]) -> Tuple[str, str]:
+def _resolve_date_window(context: Mapping[str, Any]) -> tuple[str, str]:
     """Resolve an inclusive [start, end] ISO date window for scheduled or manual runs."""
     dag_run = context["dag_run"]
     conf = (dag_run.conf or {}) if dag_run else {}
@@ -57,10 +57,10 @@ def _fetch_eodhd_series(
     start_date: str,
     end_date: str,
     api_key: str,
-) -> List[Dict[str, Any]]:
+) -> list[dict[str, Any]]:
     """Fetch daily EOD records from EODHD using shared api_utils retry & redaction."""
     url = API_CFG["url"].format(ticker=urllib.parse.quote(symbol, safe="."))
-    params: Dict[str, Any] = {
+    params: dict[str, Any] = {
         API_CFG.get("from_param", "from"): start_date,
         API_CFG.get("to_param", "to"): end_date,
         "period": "d",
@@ -86,9 +86,7 @@ def _fetch_eodhd_series(
 
     records = [row for row in payload if isinstance(row, dict)]
     if not records:
-        raise RuntimeError(
-            f"EODHD returned no EOD records for {symbol} [{start_date}..{end_date}]"
-        )
+        raise RuntimeError(f"EODHD returned no EOD records for {symbol} [{start_date}..{end_date}]")
     return records
 
 
@@ -100,8 +98,7 @@ def _set_session_utc(conn) -> None:
 with DAG(
     dag_id="sync_stoxx600_fx_benchmark_dag",
     description=(
-        "Sync daily EOD EUR FX rates and STOXX600 benchmark (LYYA.XETRA) "
-        "from EODHD API to Postgres"
+        "Sync daily EOD EUR FX rates and STOXX600 benchmark (LYYA.XETRA) from EODHD API to Postgres"
     ),
     default_args={
         "owner": "global-stock-data",
@@ -110,7 +107,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=CronDataIntervalTimetable(CONFIG["schedule"], timezone=SCHEDULE_TZ),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -118,14 +115,14 @@ with DAG(
 ) as dag:
 
     @task
-    def sync_fx_rates() -> Dict[str, Any]:
+    def sync_fx_rates() -> dict[str, Any]:
         start_date, end_date = _resolve_date_window(get_current_context())
         api_key = Variable.get(API_CFG["api_key_var"])
         base_currency = str(FX_CFG.get("base_currency", "EUR")).upper()
         quote_currencies = [str(ccy).upper() for ccy in FX_CFG["quote_currencies"]]
         throttle_seconds = float(API_CFG.get("throttle_seconds", 1))
 
-        fx_records: List[Dict[str, Any]] = []
+        fx_records: list[dict[str, Any]] = []
         for idx, quote_ccy in enumerate(quote_currencies):
             symbol = f"{base_currency}{quote_ccy}.FOREX"
             rows = _fetch_eodhd_series(symbol, start_date, end_date, api_key)
@@ -176,11 +173,11 @@ with DAG(
             "currencies": len(quote_currencies),
             "fx_rows": len(fx_records),
         }
-        logging.info("Synced STOXX600 FX rates: %s", summary)
+        LOG.info("Synced STOXX600 FX rates: %s", summary)
         return summary
 
     @task
-    def sync_benchmark_prices() -> Dict[str, Any]:
+    def sync_benchmark_prices() -> dict[str, Any]:
         start_date, end_date = _resolve_date_window(get_current_context())
         api_key = Variable.get(API_CFG["api_key_var"])
         ticker = BENCHMARK_CFG["ticker"]
@@ -253,7 +250,7 @@ with DAG(
             "ticker": ticker,
             "benchmark_rows": len(benchmark_records),
         }
-        logging.info("Synced STOXX600 benchmark prices: %s", summary)
+        LOG.info("Synced STOXX600 benchmark prices: %s", summary)
         return summary
 
     sync_fx_rates() >> sync_benchmark_prices()

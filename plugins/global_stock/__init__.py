@@ -1,0 +1,1 @@
+"""Global stock pipeline helpers."""

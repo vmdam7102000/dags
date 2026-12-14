@@ -4,13 +4,15 @@ Checkers supply results; only successfully checked entities may recover. Sending
 and DB receipts are deliberately separate: a crash between them may duplicate a
 message, but a failed send never suppresses the next attempt.
 """
+
 from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 
 @dataclass(frozen=True)
@@ -43,11 +45,21 @@ def load_states(conn, check_id: str, *, allow_missing: bool = False) -> dict:
         cursor.execute(
             """SELECT check_id, dataset, entity_key, status, checked_at, details,
                       last_notified_status, last_notified_run_id, last_notified_at
-               FROM monitoring.data_alert_state WHERE check_id = %s""", (check_id,),
+               FROM monitoring.data_alert_state WHERE check_id = %s""",
+            (check_id,),
         )
-        columns = ("check_id", "dataset", "entity_key", "status", "checked_at", "details",
-                   "last_notified_status", "last_notified_run_id", "last_notified_at")
-        return {tuple(row[:3]): dict(zip(columns, row)) for row in cursor.fetchall()}
+        columns = (
+            "check_id",
+            "dataset",
+            "entity_key",
+            "status",
+            "checked_at",
+            "details",
+            "last_notified_status",
+            "last_notified_run_id",
+            "last_notified_at",
+        )
+        return {tuple(row[:3]): dict(zip(columns, row, strict=False)) for row in cursor.fetchall()}
 
 
 def _gap_metrics(details: Mapping[str, Any] | None) -> tuple[int | None, int | None]:
@@ -85,8 +97,10 @@ def notification_kind(
         return None
     if previous.get("status") == "inactive":
         return "opened" if result.status == "missing" else None
-    if (previous.get("last_notified_run_id") == run_id
-            and previous.get("last_notified_status") == result.status):
+    if (
+        previous.get("last_notified_run_id") == run_id
+        and previous.get("last_notified_status") == result.status
+    ):
         return None
     notified = previous.get("last_notified_status")
     if result.status == "missing":
@@ -94,7 +108,9 @@ def notification_kind(
             return "opened"
         if reminder_cooldown_hours > 0 and not _is_escalated(result, previous):
             last_at = previous.get("last_notified_at")
-            if last_at is not None and (result.checked_at - last_at) < timedelta(hours=reminder_cooldown_hours):
+            if last_at is not None and (result.checked_at - last_at) < timedelta(
+                hours=reminder_cooldown_hours
+            ):
                 return None
         return "reminder"
     if notified == "missing" and previous.get("status") != "inactive":
@@ -102,13 +118,17 @@ def notification_kind(
     return None
 
 
-def store_results(conn, results: Sequence[CheckResult], *, check_id: str, datasets: Sequence[str]) -> None:
+def store_results(
+    conn, results: Sequence[CheckResult], *, check_id: str, datasets: Sequence[str]
+) -> None:
     """Publish a complete successful scan atomically; preserve delivery receipts."""
     if not results:
         raise ValueError("An empty scan cannot update alert state")
     if len({result.key for result in results}) != len(results):
         raise ValueError("Duplicate check results")
-    if any(result.check_id != check_id for result in results) or {r.dataset for r in results} != set(datasets):
+    if any(result.check_id != check_id for result in results) or {
+        r.dataset for r in results
+    } != set(datasets):
         raise ValueError("Check results do not belong to the requested scope")
     try:
         with conn.cursor() as cursor:
@@ -168,10 +188,12 @@ def deliver_messages(
             with conn.cursor() as cursor:
                 for result in results:
                     notified_count, notified_gap_end = _gap_metrics(result.details)
-                    receipt_details = json.dumps({
-                        "notified_missing_count": notified_count,
-                        "notified_latest_gap_end_ms": notified_gap_end,
-                    })
+                    receipt_details = json.dumps(
+                        {
+                            "notified_missing_count": notified_count,
+                            "notified_latest_gap_end_ms": notified_gap_end,
+                        }
+                    )
                     cursor.execute(
                         """UPDATE monitoring.data_alert_state
                            SET last_notified_at = %s, last_notified_status = %s,

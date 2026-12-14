@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
-from hashlib import sha256
 import json
 import math
 import re
-from statistics import mean
 import time
-from typing import Any, Dict, List, Mapping, Sequence, Tuple
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from hashlib import sha256
+from statistics import mean
+from typing import Any
 
 import httpx
 
@@ -61,23 +62,29 @@ FOCUS_CRITERIA = [
 ]
 
 
-def build_decisions_config(model_cfg: Mapping[str, Any], api_cfg: Mapping[str, Any]) -> Dict[str, Any]:
+def build_decisions_config(
+    model_cfg: Mapping[str, Any], api_cfg: Mapping[str, Any]
+) -> dict[str, Any]:
     model_name = str(model_cfg["model_name"]).strip()
     if not model_name:
         raise ValueError("model_name is required for decisions scoring")
     provider = str(model_cfg.get("provider") or "").strip() or None
-    input_mode = str(model_cfg.get("input_mode") or api_cfg.get("input_mode") or "full_text").strip().lower()
+    input_mode = (
+        str(model_cfg.get("input_mode") or api_cfg.get("input_mode") or "full_text").strip().lower()
+    )
     if input_mode not in {"snippet", "full_text"}:
         raise ValueError(f"Unsupported decisions input_mode: {input_mode!r}")
     snippet_chars = int(api_cfg.get("snippet_chars", 600))
     snippet_batch_size = max(1, int(api_cfg.get("snippet_batch_size", 6)))
 
-    cfg: Dict[str, Any] = {
+    cfg: dict[str, Any] = {
         "scoring_backend": "decisions",
-        "decisions_url": str(api_cfg.get("decisions_url", "https://openrouter.ai/api/alpha/decisions")),
+        "decisions_url": str(
+            api_cfg.get("decisions_url", "https://openrouter.ai/api/alpha/decisions")
+        ),
         "model": model_name,
         "provider": provider,
-        "allow_fallbacks": bool(model_cfg.get("allow_fallbacks", False if provider else True)),
+        "allow_fallbacks": bool(model_cfg.get("allow_fallbacks", not provider)),
         "prompt_version": SNIPPET_PROMPT_VERSION if input_mode == "snippet" else PROMPT_VERSION,
         "segmentation_version": SEGMENTATION_VERSION,
         "match_rubric_version": MATCH_RUBRIC_VERSION,
@@ -148,8 +155,8 @@ def build_decisions_input_hash(
     return sha256(payload.encode("utf-8")).hexdigest()
 
 
-def segment_article(title: str, body: str) -> List[Dict[str, Any]]:
-    passages: List[Dict[str, Any]] = []
+def segment_article(title: str, body: str) -> list[dict[str, Any]]:
+    passages: list[dict[str, Any]] = []
     for source, prefix, value in (("title", "t", title or ""), ("main_text", "p", body or "")):
         for match in re.finditer(r"[^\r\n]+", value):
             text = match.group().strip()
@@ -169,10 +176,10 @@ def segment_article(title: str, body: str) -> List[Dict[str, Any]]:
 
 
 def _finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
-def validate_answers(response: Mapping[str, Any], questions: Mapping[str, Any]) -> Dict[str, Any]:
+def validate_answers(response: Mapping[str, Any], questions: Mapping[str, Any]) -> dict[str, Any]:
     answers = response.get("answers")
     if not isinstance(answers, dict) or set(answers) != set(questions):
         raise ValueError("missing_or_unexpected_question_ids")
@@ -215,7 +222,9 @@ def validate_answers(response: Mapping[str, Any], questions: Mapping[str, Any]) 
     return answers
 
 
-def _question(config: Mapping[str, Any], instruction: str, criteria, kind: str = "choice") -> Dict[str, Any]:
+def _question(
+    config: Mapping[str, Any], instruction: str, criteria, kind: str = "choice"
+) -> dict[str, Any]:
     return {
         "type": kind,
         "instructions": config["policy"] + "\n" + instruction,
@@ -255,9 +264,9 @@ def score_article_decisions(
     api_key: str,
     transport=None,
     client: httpx.Client | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Run 3-stage OpenRouter Decisions scoring for one (article, entity) pair."""
-    calls: List[Dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
     passages = segment_article(title, body[: int(config["max_content_chars"])])
     if not passages:
         return {"status": "skipped", "error": "empty_passages", "calls": calls}
@@ -277,8 +286,8 @@ def score_article_decisions(
     )
     try:
 
-        def _ask(state: Dict[str, Any], questions: Dict[str, Any], stage: str) -> Dict[str, Any]:
-            req_body: Dict[str, Any] = {
+        def _ask(state: dict[str, Any], questions: dict[str, Any], stage: str) -> dict[str, Any]:
+            req_body: dict[str, Any] = {
                 "model": config["model"],
                 "state": state,
                 "questions": questions,
@@ -311,9 +320,11 @@ def score_article_decisions(
                     resp_model == config["model"] or resp_model.startswith(config["model"] + "-")
                 ):
                     raise ValueError("unexpected_model")
-                if config.get("provider"):
-                    if not isinstance(resp_provider, str) or resp_provider.lower() != config["provider"].lower():
-                        raise ValueError("unexpected_provider")
+                if (config.get("provider")) and (
+                    not isinstance(resp_provider, str)
+                    or resp_provider.lower() != config["provider"].lower()
+                ):
+                    raise ValueError("unexpected_provider")
                 return validate_answers(response, questions)
             except RemoteError as exc:
                 call["error"] = exc.code
@@ -355,7 +366,10 @@ def score_article_decisions(
                     judgments[p["id"]]["relevance"] = answers["role_" + p["id"]]
 
             selected = select_evidence(
-                passages, judgments, float(config["relevance_threshold"]), int(config["max_highlights"])
+                passages,
+                judgments,
+                float(config["relevance_threshold"]),
+                int(config["max_highlights"]),
             )
             substantive = [p for p, role, _ in selected if role == "substantive"]
             if substantive:
@@ -418,12 +432,18 @@ def score_article_decisions(
             else:
                 sentiment_label = "neutral"
 
-            role = (
-                "substantive" if substantive else "mention_only" if selected else "no_evidence"
+            role = "substantive" if substantive else "mention_only" if selected else "no_evidence"
+            prompt_tokens = sum(
+                int((c.get("usage") or {}).get("prompt_tokens") or 0) for c in calls
             )
-            prompt_tokens = sum(int((c.get("usage") or {}).get("prompt_tokens") or 0) for c in calls)
-            completion_tokens = sum(int((c.get("usage") or {}).get("completion_tokens") or 0) for c in calls)
-            costs = [float((c.get("usage") or {}).get("cost")) for c in calls if (c.get("usage") or {}).get("cost") is not None]
+            completion_tokens = sum(
+                int((c.get("usage") or {}).get("completion_tokens") or 0) for c in calls
+            )
+            costs = [
+                float((c.get("usage") or {}).get("cost"))
+                for c in calls
+                if (c.get("usage") or {}).get("cost") is not None
+            ]
             reported_cost = sum(costs) if costs else None
 
             return {
@@ -466,7 +486,7 @@ def score_snippet_batch_decisions(
     api_key: str,
     transport=None,
     client: httpx.Client | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Score a batch of (title + snippet) articles for one entity via OpenRouter Decisions API.
 
     Phase 1: 1 call classifies relevance (`substantive` / `mention_only` / `unrelated`) for all
@@ -486,8 +506,8 @@ def score_snippet_batch_decisions(
         "entity_type": str(entity["entity_type"]),
     }
 
-    state_articles: List[Dict[str, Any]] = []
-    id_to_article_id: Dict[str, int] = {}
+    state_articles: list[dict[str, Any]] = []
+    id_to_article_id: dict[str, int] = {}
     for idx, item in enumerate(articles):
         local_id = f"a{idx}"
         aid = int(item["article_id"])
@@ -500,7 +520,7 @@ def score_snippet_batch_decisions(
             }
         )
 
-    calls: List[Dict[str, Any]] = []
+    calls: list[dict[str, Any]] = []
     owns_client = client is None
     active_client = (
         httpx.Client(timeout=config["timeout"], transport=transport, trust_env=False)
@@ -509,8 +529,10 @@ def score_snippet_batch_decisions(
     )
     try:
 
-        def _ask(state: Dict[str, Any], questions: Dict[str, Any], stage: str) -> Tuple[Dict[str, Any], Dict[str, Any]]:
-            req_body: Dict[str, Any] = {
+        def _ask(
+            state: dict[str, Any], questions: dict[str, Any], stage: str
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            req_body: dict[str, Any] = {
                 "model": config["model"],
                 "state": state,
                 "questions": questions,
@@ -520,7 +542,11 @@ def score_snippet_batch_decisions(
                     "only": [config["provider"]],
                     "allow_fallbacks": bool(config.get("allow_fallbacks", False)),
                 }
-            call: Dict[str, Any] = {"stage": stage, "code": target_entity["canonical_code"], "batch_size": len(state["articles"])}
+            call: dict[str, Any] = {
+                "stage": stage,
+                "code": target_entity["canonical_code"],
+                "batch_size": len(state["articles"]),
+            }
             calls.append(call)
             began = time.monotonic()
             try:
@@ -544,9 +570,11 @@ def score_snippet_batch_decisions(
                     resp_model == config["model"] or resp_model.startswith(config["model"] + "-")
                 ):
                     raise ValueError("unexpected_model")
-                if config.get("provider"):
-                    if not isinstance(resp_provider, str) or resp_provider.lower() != config["provider"].lower():
-                        raise ValueError("unexpected_provider")
+                if (config.get("provider")) and (
+                    not isinstance(resp_provider, str)
+                    or resp_provider.lower() != config["provider"].lower()
+                ):
+                    raise ValueError("unexpected_provider")
                 return validate_answers(response, questions), usage
             except RemoteError as exc:
                 call["error"] = exc.code
@@ -578,8 +606,8 @@ def score_snippet_batch_decisions(
                 "snippet_relevance",
             )
 
-            substantive_articles: List[Dict[str, Any]] = []
-            roles_by_local: Dict[str, Tuple[str, float]] = {}
+            substantive_articles: list[dict[str, Any]] = []
+            roles_by_local: dict[str, tuple[str, float]] = {}
             for a in state_articles:
                 lid = a["id"]
                 probs = rel_answers[f"role_{lid}"]["probabilities"]
@@ -595,8 +623,8 @@ def score_snippet_batch_decisions(
                     roles_by_local[lid] = ("no_evidence", p_sub)
 
             # Phase 2: score 5-point probability-weighted sentiment ONLY for substantive articles
-            sent_answers: Dict[str, Any] = {}
-            sent_usage: Dict[str, Any] = {}
+            sent_answers: dict[str, Any] = {}
+            sent_usage: dict[str, Any] = {}
             if substantive_articles:
                 sent_questions = {
                     f"sentiment_{a['id']}": _question(
@@ -620,7 +648,9 @@ def score_snippet_batch_decisions(
             n_sub = len(substantive_articles)
             rel_pt = float(rel_usage.get("prompt_tokens") or 0) / n_all
             rel_ct = float(rel_usage.get("completion_tokens") or 0) / n_all
-            rel_cost = (float(rel_usage["cost"]) / n_all) if rel_usage.get("cost") is not None else None
+            rel_cost = (
+                (float(rel_usage["cost"]) / n_all) if rel_usage.get("cost") is not None else None
+            )
 
             sent_pt = (float(sent_usage.get("prompt_tokens") or 0) / n_sub) if n_sub else 0.0
             sent_ct = (float(sent_usage.get("completion_tokens") or 0) / n_sub) if n_sub else 0.0
@@ -630,7 +660,7 @@ def score_snippet_batch_decisions(
                 else None
             )
 
-            results: Dict[int, Dict[str, Any]] = {}
+            results: dict[int, dict[str, Any]] = {}
             for a in state_articles:
                 lid = a["id"]
                 aid = id_to_article_id[lid]

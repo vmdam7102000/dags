@@ -1,7 +1,8 @@
 """Independent CCXT data-presence monitors; paused until rollout checks pass."""
+
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from airflow import DAG
 from airflow.decorators import task
@@ -9,9 +10,9 @@ from airflow.models import Variable
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
+from plugins.common.config import load_yaml_config
 from plugins.data_alerts.ccxt import Dataset, MonitorConfig, run_monitor
 from plugins.data_alerts.telegram import TelegramSender
-from plugins.utils.config_loader import load_yaml_config
 
 CONFIG = load_yaml_config("crypto_configs/ohlcv_alerts.yml")["ohlcv_alerts"]
 INGEST = load_yaml_config("crypto_configs/ccxt_ohlcv_3m.yml")["ccxt_ohlcv_3m"]
@@ -19,12 +20,21 @@ RAW = Dataset("3m", INGEST["db"]["target_table"], 180_000, CONFIG["raw_grace_min
 AGGREGATES = []
 for timeframe in CONFIG["aggregate_timeframes"]:
     db = load_yaml_config(f"crypto_configs/ohlcv_{timeframe}.yml")[f"ohlcv_{timeframe}"]["db"]
-    if db["postgres_conn_id"] != INGEST["db"]["postgres_conn_id"] or db["source_table"] != RAW.table:
-        raise ValueError("Monitored aggregates must use the configured raw OHLCV database and table")
-    AGGREGATES.append(Dataset(
-        timeframe, db["target_table"], int(db["bucket_minutes"]) * 60_000,
-        CONFIG["aggregate_grace_minutes"],
-    ))
+    if (
+        db["postgres_conn_id"] != INGEST["db"]["postgres_conn_id"]
+        or db["source_table"] != RAW.table
+    ):
+        raise ValueError(
+            "Monitored aggregates must use the configured raw OHLCV database and table"
+        )
+    AGGREGATES.append(
+        Dataset(
+            timeframe,
+            db["target_table"],
+            int(db["bucket_minutes"]) * 60_000,
+            CONFIG["aggregate_grace_minutes"],
+        )
+    )
 
 
 RECENT_CHECK_ID = "ccxt_ohlcv_recent"
@@ -40,8 +50,8 @@ def make_monitor(
 ):
     with DAG(
         dag_id=dag_id,
-        schedule_interval=schedule,
-        start_date=datetime(2026, 11, 1, tzinfo=timezone.utc),
+        schedule=schedule,
+        start_date=datetime(2026, 11, 1, tzinfo=UTC),
         catchup=False,
         max_active_runs=1,
         is_paused_upon_creation=True,
@@ -53,6 +63,7 @@ def make_monitor(
         },
         tags=["crypto", "monitoring", "telegram", "ohlcv"],
     ) as dag:
+
         @task
         def check_and_notify():
             context = get_current_context()

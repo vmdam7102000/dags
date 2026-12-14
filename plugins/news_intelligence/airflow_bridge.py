@@ -11,10 +11,10 @@ from __future__ import annotations
 import importlib.util
 import json
 import logging
-from pathlib import Path
 import subprocess
 import threading
-from typing import Any, Dict, List
+from pathlib import Path
+from typing import Any
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
@@ -31,7 +31,7 @@ def _can_run_in_process(stage: str) -> bool:
     return True
 
 
-def _run_in_process(stage: str, *, postgres_conn_id: str, args: Dict[str, Any]) -> Dict[str, Any]:
+def _run_in_process(stage: str, *, postgres_conn_id: str, args: dict[str, Any]) -> dict[str, Any]:
     from plugins.news_intelligence import pipeline
 
     handlers = {
@@ -63,11 +63,11 @@ def _run_subprocess(
     postgres_conn_id: str,
     worker_python: str,
     repo_root: Path,
-    args: Dict[str, Any],
-) -> Dict[str, Any]:
+    args: dict[str, Any],
+) -> dict[str, Any]:
     conn = PostgresHook(postgres_conn_id=postgres_conn_id).get_connection(postgres_conn_id)
     extras = conn.extra_dejson
-    conn_params: Dict[str, Any] = {
+    conn_params: dict[str, Any] = {
         "host": conn.host,
         "port": conn.port or 5432,
         "dbname": conn.schema,
@@ -93,7 +93,7 @@ def _run_subprocess(
     except BrokenPipeError:
         pass
 
-    stdout_chunks: List[str] = []
+    stdout_chunks: list[str] = []
 
     def _drain_stdout() -> None:
         stdout_chunks.append(proc.stdout.read())
@@ -101,7 +101,7 @@ def _run_subprocess(
     reader = threading.Thread(target=_drain_stdout, daemon=True)
     reader.start()
 
-    stderr_lines: List[str] = []
+    stderr_lines: list[str] = []
     for raw_line in proc.stderr:
         line = raw_line.rstrip()
         if line:
@@ -130,7 +130,7 @@ def run_news_worker(
     worker_python: str,
     repo_root: Path,
     **arguments: Any,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Execute one news_intelligence stage directly in Python (or isolated venv for HTML fetch)."""
     if _can_run_in_process(stage):
         return _run_in_process(stage, postgres_conn_id=postgres_conn_id, args=arguments)

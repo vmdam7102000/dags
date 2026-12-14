@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any, Dict
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
@@ -10,18 +10,19 @@ from airflow.models import Variable
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.market_index_sync import (
+from plugins.common.config import load_yaml_config
+from plugins.vn_stock.market_index_sync import (
     build_sync_ranges,
     fetch_market_index_records,
     upsert_market_index_records,
     utc_now_naive,
 )
 
+LOG = logging.getLogger(__name__)
+
 CONFIG = load_yaml_config("vn_stock_configs/market_index.yml")["market_index"]
 API_CFG = CONFIG["api"]
 DB_CFG = CONFIG["db"]
-API_KEY = Variable.get(API_CFG["api_key_var"], default_var="")
 
 
 with DAG(
@@ -33,8 +34,8 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval="15 3 * * *",  # daily at 03:15 UTC
-    start_date=datetime(2024, 1, 1),
+    schedule="15 3 * * *",  # daily at 03:15 UTC
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     tags=["stock", "wifeed", "market-index"],
@@ -42,13 +43,14 @@ with DAG(
 
     @task
     def sync_market_indexes() -> None:
-        if not API_KEY:
+        api_key = Variable.get(API_CFG["api_key_var"], default_var="")
+        if not api_key:
             raise ValueError(f"Airflow Variable {API_CFG['api_key_var']} is required")
 
         context = get_current_context()
         logical_date = context["logical_date"]
         dag_run = context.get("dag_run")
-        run_conf: Dict[str, Any] = dict(dag_run.conf or {}) if dag_run else {}
+        run_conf: dict[str, Any] = dict(dag_run.conf or {}) if dag_run else {}
         date_ranges = build_sync_ranges(
             logical_date=logical_date,
             run_conf=run_conf,
@@ -63,7 +65,7 @@ with DAG(
                     from_date=from_date,
                     to_date=to_date,
                     api_cfg=API_CFG,
-                    api_key=API_KEY,
+                    api_key=api_key,
                 )
                 upsert_market_index_records(
                     conn=conn,
@@ -71,7 +73,7 @@ with DAG(
                     records=records,
                     ingested_at=utc_now_naive(),
                 )
-                logging.info(
+                LOG.info(
                     "Upserted %s market-index rows for %s through %s",
                     len(records),
                     from_date,

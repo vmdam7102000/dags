@@ -1,24 +1,25 @@
-# dags/news_intelligence_dags/evaluate_news_decisions_dag.py
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.models import Variable
 from airflow.operators.python import get_current_context
 
+from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 CONFIG = load_yaml_config("news_intelligence_configs/decisions_scoring.yml")["decisions_scoring"]
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _run_decisions_model(model_key: str) -> Dict[str, Any]:
+def _run_decisions_model(model_key: str) -> dict[str, Any]:
     context = get_current_context()
     dag_run = context["dag_run"]
     conf = (dag_run.conf or {}) if dag_run else {}
@@ -40,7 +41,7 @@ def _run_decisions_model(model_key: str) -> Dict[str, Any]:
         max_workers=int(max_workers) if max_workers is not None else None,
         score_by_version=score_by_version,
     )
-    logging.info("Decisions scoring result (%s): %s", model_key, result)
+    LOG.info("Decisions scoring result (%s): %s", model_key, result)
     return result
 
 
@@ -57,7 +58,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=CONFIG.get("schedule"),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     is_paused_upon_creation=True,
@@ -65,11 +66,11 @@ with DAG(
 ) as dag:
 
     @task
-    def score_gdelt_gemini_decision() -> Dict[str, Any]:
+    def score_gdelt_gemini_decision() -> dict[str, Any]:
         return _run_decisions_model("gdelt_gemini_decision")
 
     @task
-    def score_gdelt_jev() -> Dict[str, Any]:
+    def score_gdelt_jev() -> dict[str, Any]:
         return _run_decisions_model("gdelt_jev")
 
     score_gdelt_gemini_decision()

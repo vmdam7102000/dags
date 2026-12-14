@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any, Dict
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.models import Variable
-from airflow.providers.postgres.hooks.postgres import PostgresHook
 from airflow.operators.trigger_dagrun import TriggerDagRunOperator
+from airflow.providers.postgres.hooks.postgres import PostgresHook
 
-from plugins.utils.api_utils import request_text
-from plugins.utils.config_loader import load_yaml_config
-from plugins.utils.sp500_membership_sync import (
+from plugins.common.config import load_yaml_config
+from plugins.common.http import request_text
+from plugins.sp500_stock.sp500_membership_sync import (
     download_membership_csv,
     fetch_latest_commit_sha,
     get_latest_stored_commit,
@@ -22,16 +22,13 @@ from plugins.utils.sp500_membership_sync import (
     sync_membership_history,
 )
 
+LOG = logging.getLogger(__name__)
 
-CONFIG = load_yaml_config("sp500_stock_configs/sp500_membership.yml")[
-    "sp500_membership"
-]
+CONFIG = load_yaml_config("sp500_stock_configs/sp500_membership.yml")["sp500_membership"]
 SOURCE_CFG = CONFIG["source"]
 WIKIPEDIA_CFG = CONFIG["wikipedia"]
 EODHD_CFG = CONFIG["eodhd"]
 DB_CFG = CONFIG["db"]
-GITHUB_TOKEN = Variable.get(SOURCE_CFG["github_token_var"], default_var="")
-EODHD_API_KEY = Variable.get(EODHD_CFG["api_key_var"], default_var="")
 EODHD_POOL = Variable.get("eodhd_airflow_pool", default_var="default_pool")
 
 
@@ -44,8 +41,8 @@ with DAG(
         "retries": 2,
         "retry_delay": timedelta(minutes=5),
     },
-    schedule_interval=CONFIG.get("schedule", "30 1 * * *"),
-    start_date=datetime(2024, 1, 1),
+    schedule=CONFIG.get("schedule", "30 1 * * *"),
+    start_date=datetime(2024, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=1,
     render_template_as_native_obj=True,
@@ -53,10 +50,11 @@ with DAG(
 ) as dag:
 
     @task
-    def sync_history() -> Dict[str, Any]:
+    def sync_history() -> dict[str, Any]:
+        github_token = Variable.get(SOURCE_CFG["github_token_var"], default_var="")
         commit_sha = fetch_latest_commit_sha(
             SOURCE_CFG,
-            github_token=GITHUB_TOKEN,
+            github_token=github_token,
         )
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
@@ -68,7 +66,7 @@ with DAG(
                 source_repo=SOURCE_CFG["repository"],
             )
             if stored_commit == commit_sha:
-                logging.info("S&P 500 membership source unchanged at %s", commit_sha)
+                LOG.info("S&P 500 membership source unchanged at %s", commit_sha)
                 return {
                     "changed": False,
                     "commit_sha": commit_sha,
@@ -79,7 +77,7 @@ with DAG(
             csv_text = download_membership_csv(
                 SOURCE_CFG,
                 commit_sha=commit_sha,
-                github_token=GITHUB_TOKEN,
+                github_token=github_token,
             )
             records = parse_membership_csv(csv_text)
             result = sync_membership_history(
@@ -90,23 +88,21 @@ with DAG(
                 membership_table=DB_CFG["membership_table"],
                 mapping_table=DB_CFG["mapping_table"],
                 minimum_rows=int(SOURCE_CFG.get("minimum_rows", 1000)),
-                maximum_drop_fraction=float(
-                    SOURCE_CFG.get("maximum_drop_fraction", 0.05)
-                ),
+                maximum_drop_fraction=float(SOURCE_CFG.get("maximum_drop_fraction", 0.05)),
             )
             quality_cutoff = SOURCE_CFG.get("quality_warning_before", "2001-01-01")
             if any(item.valid_from.isoformat() < quality_cutoff for item in records):
-                logging.warning(
+                LOG.warning(
                     "Imported pre-%s membership rows; source documents reduced early coverage",
                     quality_cutoff,
                 )
-            logging.info("Membership sync result: %s", result)
+            LOG.info("Membership sync result: %s", result)
             return result
         finally:
             conn.close()
 
     @task
-    def monitor_current_universe() -> Dict[str, Any]:
+    def monitor_current_universe() -> dict[str, Any]:
         try:
             html = request_text(
                 WIKIPEDIA_CFG["url"],
@@ -121,9 +117,8 @@ with DAG(
                 timeout=WIKIPEDIA_CFG.get("timeout", 30),
             )
             if html is None:
-                logging.warning(
-                    "Skipping current-universe monitoring because Wikimedia "
-                    "did not return a page"
+                LOG.warning(
+                    "Skipping current-universe monitoring because Wikimedia did not return a page"
                 )
                 return {"status": "unavailable"}
 
@@ -139,20 +134,21 @@ with DAG(
             finally:
                 conn.close()
             if result["added_vs_history"] or result["removed_vs_history"]:
-                logging.warning("Wikimedia/GitHub membership diff: %s", result)
+                LOG.warning("Wikimedia/GitHub membership diff: %s", result)
             else:
-                logging.info("Wikimedia current universe matches open history")
+                LOG.info("Wikimedia current universe matches open history")
             return {"status": "complete", **result}
         except Exception as exc:
-            logging.exception(
+            LOG.exception(
                 "Skipping non-blocking Wikimedia current-universe monitoring: %s",
                 exc,
             )
             return {"status": "failed", "error": str(exc)[:1000]}
 
     @task(pool=EODHD_POOL)
-    def resolve_tickers(result: Dict[str, Any]) -> Dict[str, Any]:
-        if not EODHD_API_KEY:
+    def resolve_tickers(result: dict[str, Any]) -> dict[str, Any]:
+        eodhd_api_key = Variable.get(EODHD_CFG["api_key_var"], default_var="")
+        if not eodhd_api_key:
             raise ValueError(f"Airflow Variable {EODHD_CFG['api_key_var']} is required")
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
@@ -161,22 +157,20 @@ with DAG(
                 conn,
                 api_cfg=EODHD_CFG,
                 db_cfg=DB_CFG,
-                api_key=EODHD_API_KEY,
+                api_key=eodhd_api_key,
                 affected_membership_ids=result.get("affected_membership_ids"),
-                manual_overrides=CONFIG.get("mapping", {}).get(
-                    "manual_overrides", {}
-                ),
+                manual_overrides=CONFIG.get("mapping", {}).get("manual_overrides", {}),
             )
-            logging.info("Ticker resolution result: %s", resolution)
+            LOG.info("Ticker resolution result: %s", resolution)
             return resolution
         finally:
             conn.close()
 
     @task
     def collect_backfill_targets(
-        _history: Dict[str, Any],
-        resolution: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        _history: dict[str, Any],
+        resolution: dict[str, Any],
+    ) -> dict[str, Any]:
         hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
         conn = hook.get_conn()
         cursor = conn.cursor()
@@ -202,7 +196,7 @@ with DAG(
         return {"membership_ids": sorted(pending_ids)}
 
     @task.short_circuit
-    def has_backfill_targets(result: Dict[str, Any]) -> bool:
+    def has_backfill_targets(result: dict[str, Any]) -> bool:
         return bool(result.get("membership_ids"))
 
     history_result = sync_history()
@@ -216,8 +210,7 @@ with DAG(
         conf={
             "mode": "missing_only",
             "membership_ids": (
-                "{{ ti.xcom_pull(task_ids='collect_backfill_targets')"
-                "['membership_ids'] }}"
+                "{{ ti.xcom_pull(task_ids='collect_backfill_targets')['membership_ids'] }}"
             ),
             "include_prices": True,
             "include_fundamentals": True,

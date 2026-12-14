@@ -1,10 +1,10 @@
-# dags/news_intelligence_dags/backfill_gdelt_news_dag.py
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
 import logging
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any
 from zoneinfo import ZoneInfo
 
 from airflow import DAG
@@ -13,6 +13,7 @@ from airflow.models import Variable
 from airflow.operators.python import get_current_context
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 
+from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
 from plugins.news_intelligence.gdelt_discovery import list_gkg_files_for_range
 from plugins.stoxx600.publisher import (
@@ -24,12 +25,15 @@ from plugins.stoxx600.trading_calendar import (
     is_master_run_day,
     next_master_run_day,
 )
-from plugins.utils.config_loader import load_yaml_config
+
+LOG = logging.getLogger(__name__)
 
 BACKFILL_CFG = load_yaml_config("news_intelligence_configs/gdelt_backfill.yml")["gdelt_backfill"]
 INGEST_CFG = load_yaml_config("news_intelligence_configs/gdelt_ingest.yml")["gdelt_ingest"]
 CHAT_CFG = load_yaml_config("news_intelligence_configs/chat_scoring.yml")["chat_scoring"]
-DECISIONS_CFG = load_yaml_config("news_intelligence_configs/decisions_scoring.yml")["decisions_scoring"]
+DECISIONS_CFG = load_yaml_config("news_intelligence_configs/decisions_scoring.yml")[
+    "decisions_scoring"
+]
 SNAPSHOT_CFG = load_yaml_config("global_stock_configs/stoxx600_session_snapshot.yml")[
     "stoxx600_session_snapshot"
 ]
@@ -38,15 +42,11 @@ ROOT = Path(__file__).resolve().parents[2]
 PARIS = ZoneInfo(BACKFILL_CFG.get("timezone", "Europe/Paris"))
 
 
-def _resolve_backfill_params(context: Mapping[str, Any]) -> Dict[str, Any]:
+def _resolve_backfill_params(context: Mapping[str, Any]) -> dict[str, Any]:
     dag_run = context["dag_run"]
     conf = (dag_run.conf or {}) if dag_run else {}
     today_paris = datetime.now(PARIS).date()
-    end_day = (
-        date.fromisoformat(str(conf["end_date"]))
-        if conf.get("end_date")
-        else today_paris
-    )
+    end_day = date.fromisoformat(str(conf["end_date"])) if conf.get("end_date") else today_paris
     lookback_days = int(conf.get("lookback_days") or BACKFILL_CFG.get("default_lookback_days", 150))
     start_day = (
         date.fromisoformat(str(conf["start_date"]))
@@ -57,7 +57,11 @@ def _resolve_backfill_params(context: Mapping[str, Any]) -> Dict[str, Any]:
         raise ValueError(f"Invalid backfill range: start_date={start_day} > end_date={end_day}")
 
     models = list(conf.get("models") or BACKFILL_CFG.get("default_models") or [])
-    profiles = list(conf.get("profiles") or BACKFILL_CFG.get("default_profiles") or ["conservative", "aggressive"])
+    profiles = list(
+        conf.get("profiles")
+        or BACKFILL_CFG.get("default_profiles")
+        or ["conservative", "aggressive"]
+    )
     return {
         "domain": str(conf.get("domain") or BACKFILL_CFG.get("default_domain", "global_stock")),
         "start_date": start_day.isoformat(),
@@ -126,7 +130,7 @@ def _resolve_backfill_params(context: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _build_backfill_ingest_cfg(params: Mapping[str, Any]) -> Dict[str, Any]:
+def _build_backfill_ingest_cfg(params: Mapping[str, Any]) -> dict[str, Any]:
     cfg = dict(INGEST_CFG)
     for key in (
         "gkg_download_workers",
@@ -141,16 +145,21 @@ def _build_backfill_ingest_cfg(params: Mapping[str, Any]) -> Dict[str, Any]:
     ):
         if key in BACKFILL_CFG:
             cfg[key] = BACKFILL_CFG[key]
-    for key in ("gkg_download_workers", "fetch_workers", "http_timeout_seconds", "max_fetch_per_entity"):
+    for key in (
+        "gkg_download_workers",
+        "fetch_workers",
+        "http_timeout_seconds",
+        "max_fetch_per_entity",
+    ):
         if key in params:
             cfg[key] = params[key]
     return cfg
 
 
-def _iter_dates(start_iso: str, end_iso: str) -> List[date]:
+def _iter_dates(start_iso: str, end_iso: str) -> list[date]:
     cur = date.fromisoformat(start_iso)
     end = date.fromisoformat(end_iso)
-    days: List[date] = []
+    days: list[date] = []
     while cur <= end:
         days.append(cur)
         cur += timedelta(days=1)
@@ -170,7 +179,7 @@ with DAG(
         "retry_delay": timedelta(minutes=5),
     },
     schedule=BACKFILL_CFG.get("schedule"),
-    start_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    start_date=datetime(2026, 1, 1, tzinfo=UTC),
     catchup=False,
     max_active_runs=5,
     is_paused_upon_creation=True,
@@ -178,16 +187,16 @@ with DAG(
 ) as dag:
 
     @task
-    def discover_and_fetch_range() -> Dict[str, Any]:
+    def discover_and_fetch_range() -> dict[str, Any]:
         context = get_current_context()
         params = _resolve_backfill_params(context)
         domain = params["domain"]
         backfill_ingest_cfg = _build_backfill_ingest_cfg(params)
         days = _iter_dates(params["start_date"], params["end_date"])
-        range_start = datetime(days[0].year, days[0].month, days[0].day, 0, 0, tzinfo=timezone.utc)
-        range_end = datetime(days[-1].year, days[-1].month, days[-1].day, 23, 59, 59, tzinfo=timezone.utc)
+        range_start = datetime(days[0].year, days[0].month, days[0].day, 0, 0, tzinfo=UTC)
+        range_end = datetime(days[-1].year, days[-1].month, days[-1].day, 23, 59, 59, tzinfo=UTC)
 
-        logging.info(
+        LOG.info(
             "Streaming GDELT masterfilelist for backfill range %s..%s (%d days, gkg_workers=%d, fetch_workers=%d, timeout=%.0fs, max_fetch_per_entity=%d)",
             params["start_date"],
             params["end_date"],
@@ -202,9 +211,9 @@ with DAG(
             window_end=range_end,
             cfg=backfill_ingest_cfg,
         )
-        files_by_day: Dict[str, List[Tuple[str, str]]] = {}
+        files_by_day: dict[str, list[tuple[str, str]]] = {}
         for stamp, url in all_files:
-            key = stamp.astimezone(timezone.utc).date().isoformat()
+            key = stamp.astimezone(UTC).date().isoformat()
             files_by_day.setdefault(key, []).append((stamp.isoformat(), url))
 
         completed_days = 0
@@ -215,7 +224,7 @@ with DAG(
         for day in days:
             day_iso = day.isoformat()
             run_id = f"gdelt-backfill-{domain}-{day_iso}"
-            w_start = datetime(day.year, day.month, day.day, 0, 0, tzinfo=timezone.utc)
+            w_start = datetime(day.year, day.month, day.day, 0, 0, tzinfo=UTC)
             w_end = w_start + timedelta(days=1) - timedelta(seconds=1)
 
             prep = run_news_worker(
@@ -285,17 +294,19 @@ with DAG(
             "articles_discovered": total_discovered,
             "articles_fetched_ok": total_fetched_ok,
         }
-        logging.info("Backfill discover+fetch summary: %s", summary)
+        LOG.info("Backfill discover+fetch summary: %s", summary)
         return summary
 
-    def _run_backfill_chat_model(meta: Dict[str, Any], model_key: str) -> Dict[str, Any]:
+    def _run_backfill_chat_model(meta: dict[str, Any], model_key: str) -> dict[str, Any]:
         if meta.get("skip_scoring"):
             return {"model_key": model_key, "skipped": True, "reason": "skip_scoring"}
         if model_key not in meta["models"] or model_key not in CHAT_CFG.get("models", {}):
             return {"model_key": model_key, "skipped": True, "reason": "not_selected"}
         api_key = Variable.get(CHAT_CFG["api"]["api_key_var"])
         pub_start = f"{meta['start_date']}T00:00:00+00:00"
-        pub_end = (date.fromisoformat(meta["end_date"]) + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
+        pub_end = (
+            date.fromisoformat(meta["end_date"]) + timedelta(days=1)
+        ).isoformat() + "T00:00:00+00:00"
         result = run_news_worker(
             "score_chat",
             postgres_conn_id=BACKFILL_CFG["postgres_conn_id"],
@@ -312,17 +323,19 @@ with DAG(
             max_workers=meta.get("chat_max_workers"),
             score_by_version=bool(meta.get("score_by_version", False)),
         )
-        logging.info("Backfill chat scoring [%s] summary: %s", model_key, result)
+        LOG.info("Backfill chat scoring [%s] summary: %s", model_key, result)
         return result
 
-    def _run_backfill_decisions_model(meta: Dict[str, Any], model_key: str) -> Dict[str, Any]:
+    def _run_backfill_decisions_model(meta: dict[str, Any], model_key: str) -> dict[str, Any]:
         if meta.get("skip_scoring"):
             return {"model_key": model_key, "skipped": True, "reason": "skip_scoring"}
         if model_key not in meta["models"] or model_key not in DECISIONS_CFG.get("models", {}):
             return {"model_key": model_key, "skipped": True, "reason": "not_selected"}
         api_key = Variable.get(DECISIONS_CFG["api"]["api_key_var"])
         pub_start = f"{meta['start_date']}T00:00:00+00:00"
-        pub_end = (date.fromisoformat(meta["end_date"]) + timedelta(days=1)).isoformat() + "T00:00:00+00:00"
+        pub_end = (
+            date.fromisoformat(meta["end_date"]) + timedelta(days=1)
+        ).isoformat() + "T00:00:00+00:00"
         result = run_news_worker(
             "score_decisions",
             postgres_conn_id=BACKFILL_CFG["postgres_conn_id"],
@@ -339,33 +352,33 @@ with DAG(
             max_workers=meta.get("decisions_max_workers"),
             score_by_version=bool(meta.get("score_by_version", False)),
         )
-        logging.info("Backfill decisions scoring [%s] summary: %s", model_key, result)
+        LOG.info("Backfill decisions scoring [%s] summary: %s", model_key, result)
         return result
 
     @task
-    def score_gdelt_gemini(meta: Dict[str, Any]) -> Dict[str, Any]:
+    def score_gdelt_gemini(meta: dict[str, Any]) -> dict[str, Any]:
         return _run_backfill_chat_model(meta, "gdelt_gemini")
 
     @task
-    def score_gdelt_gpt(meta: Dict[str, Any]) -> Dict[str, Any]:
+    def score_gdelt_gpt(meta: dict[str, Any]) -> dict[str, Any]:
         return _run_backfill_chat_model(meta, "gdelt_gpt")
 
     @task
-    def score_gdelt_gemini_decision(meta: Dict[str, Any]) -> Dict[str, Any]:
+    def score_gdelt_gemini_decision(meta: dict[str, Any]) -> dict[str, Any]:
         return _run_backfill_decisions_model(meta, "gdelt_gemini_decision")
 
     @task
-    def score_gdelt_jev(meta: Dict[str, Any]) -> Dict[str, Any]:
+    def score_gdelt_jev(meta: dict[str, Any]) -> dict[str, Any]:
         return _run_backfill_decisions_model(meta, "gdelt_jev")
 
     @task
     def publish_historical_snapshots(
-        meta: Dict[str, Any],
-        gemini_res: Dict[str, Any],
-        gpt_res: Dict[str, Any],
-        gemini_decision_res: Dict[str, Any],
-        jev_res: Dict[str, Any],
-    ) -> Dict[str, Any]:
+        meta: dict[str, Any],
+        gemini_res: dict[str, Any],
+        gpt_res: dict[str, Any],
+        gemini_decision_res: dict[str, Any],
+        jev_res: dict[str, Any],
+    ) -> dict[str, Any]:
         del gemini_res, gpt_res, gemini_decision_res, jev_res
         if not meta.get("publish_snapshots") or meta["domain"] != "global_stock":
             return {"published": 0, "skipped": 0}
@@ -430,7 +443,7 @@ with DAG(
                                 payload = build_from_airflow(
                                     evidence,
                                     cur=cur,
-                                    eval_cutoff_override=datetime.now(timezone.utc) + timedelta(seconds=1),
+                                    eval_cutoff_override=datetime.now(UTC) + timedelta(seconds=1),
                                     bucket_by_published=True,
                                     allow_seendate_fallback=bool(meta["allow_seendate_fallback"]),
                                     allow_unevaluated_backfill=True,
@@ -454,7 +467,7 @@ with DAG(
             "skipped_existing": skipped_existing,
             "skipped_future_cutoff": skipped_future_cutoff,
         }
-        logging.info("Published historical GDELT snapshots: %s", result)
+        LOG.info("Published historical GDELT snapshots: %s", result)
         return result
 
     meta_task = discover_and_fetch_range()
