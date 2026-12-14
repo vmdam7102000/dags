@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -14,6 +14,8 @@ from airflow.timetables.interval import CronDataIntervalTimetable
 from plugins.common.batching import chunked
 from plugins.common.config import load_yaml_config
 from plugins.common.eod_price_sync import get_adjusted_refresh_date, sync_global_eod_one
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

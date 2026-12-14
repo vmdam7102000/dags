@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
 from airflow.models import Variable
 
 from plugins.crypto.github_metrics import API_KEY_VAR, GITHUB_API_KEY_VAR, sync
+
+UTC = timezone.utc
 
 with DAG(
     dag_id="sync_crypto_github_metrics_dag",

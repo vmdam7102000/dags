@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -20,6 +20,8 @@ from plugins.sp500_stock.sp500_historical_backfill import (
     run_backfill_batch,
     serialize_job,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -13,6 +13,8 @@ from plugins.common.batching import chunked
 from plugins.common.config import load_yaml_config
 from plugins.common.database import get_all_stock_codes
 from plugins.common.eod_price_sync import sync_vn_eod_one
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -7,12 +7,14 @@ import random
 import socket
 import threading
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
+
+UTC = timezone.utc
 
 
 class RemoteError(Exception):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
 from plugins.crypto.ohlcv_sync import (
@@ -14,6 +14,8 @@ from plugins.crypto.ohlcv_sync import (
 from plugins.crypto.ohlcv_sync import (
     upsert_ohlcv_page as _upsert_ohlcv_page,
 )
+
+UTC = timezone.utc
 
 TIMEFRAME_MS = 3 * 60 * 1000
 

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -13,6 +13,8 @@ from plugins.common.batching import chunked
 from plugins.global_stock.marketaux.repository import load_companies, record_run_summary
 from plugins.global_stock.marketaux.service import sync_batch
 from plugins.global_stock.marketaux.settings import API_CFG, CHUNK_SIZE, SCHEDULE
+
+UTC = timezone.utc
 
 with DAG(
     dag_id="sync_marketaux_news_dag",

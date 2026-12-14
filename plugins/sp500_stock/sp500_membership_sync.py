@@ -4,7 +4,7 @@ import csv
 import io
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from plugins.common.http import request_json, request_text
@@ -18,6 +18,8 @@ from .constituents import parse_wikipedia_constituents_html as parse_wikipedia_c
 from .symbol_resolution import fetch_eodhd_resolution_data as fetch_eodhd_resolution_data
 from .symbol_resolution import resolve_pending_mappings as resolve_pending_mappings
 from .symbol_resolution import resolve_provider_symbol as resolve_provider_symbol
+
+UTC = timezone.utc
 
 
 @dataclass(frozen=True)

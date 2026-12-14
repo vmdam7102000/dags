@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -11,6 +11,8 @@ if TYPE_CHECKING:
 
 from plugins.common.database import insert_dynamic_records
 from plugins.common.http import request_json
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

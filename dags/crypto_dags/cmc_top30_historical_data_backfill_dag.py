@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import ccxt.async_support as ccxt
@@ -32,6 +32,8 @@ from plugins.crypto.ohlcv_sync import (
     is_gateio_lookback_error,
     iter_ohlcv_pages,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

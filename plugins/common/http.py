@@ -9,11 +9,13 @@ import logging
 import re
 import time
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 
 import requests
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

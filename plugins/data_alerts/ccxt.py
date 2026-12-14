@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from plugins.crypto.ohlcv_sync import load_ohlcv_pairs
@@ -19,6 +19,8 @@ from plugins.data_alerts.state import (
     load_states,
     store_results,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -12,6 +12,8 @@ from airflow.operators.trigger_dagrun import TriggerDagRunOperator
 
 from plugins.global_stock.sentiment.evaluator import evaluate_and_store
 from plugins.global_stock.sentiment.settings import CONFIG, OPENROUTER_CFG
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

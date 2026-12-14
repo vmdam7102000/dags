@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
+
+UTC = timezone.utc
 
 DEFAULT_DATA_START_AT = datetime(2013, 1, 1, tzinfo=UTC)
 STABLECOIN_TAG_FRAGMENTS = ("stablecoin", "stablecoins")

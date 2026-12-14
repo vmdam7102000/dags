@@ -6,7 +6,7 @@ from backfill/reconciliation tools.
 """
 
 import json
-from datetime import UTC, date, datetime, time
+from datetime import date, datetime, time, timezone
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -31,6 +31,8 @@ except ImportError:
         previous_trading_day,
         resolve_calendar_key,
     )
+
+UTC = timezone.utc
 
 PARIS = ZoneInfo("Europe/Paris")
 KINDS = {"top_news": "Daily Top 50", "top_score": "Daily Top 50 (Avg Score)"}

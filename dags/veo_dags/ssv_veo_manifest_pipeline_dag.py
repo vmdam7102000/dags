@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import os
 import shlex
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.operators.bash import BashOperator
+
+UTC = timezone.utc
 
 DEFAULT_PROJECT_DIR = "/database/ssv-veo"
 PYTHON_BIN = "venv/bin/python"

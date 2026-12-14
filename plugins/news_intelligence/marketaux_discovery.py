@@ -7,7 +7,7 @@ import logging
 import re
 import time
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -15,6 +15,8 @@ import httpx
 
 from .entities import AliasMatcher
 from .http_client import retry_delay, url_identity
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -17,6 +17,8 @@ from plugins.vn_stock.market_index_sync import (
     upsert_market_index_records,
     utc_now_naive,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

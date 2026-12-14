@@ -13,7 +13,7 @@ import zipfile
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from time import monotonic, sleep
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +30,8 @@ except ImportError:
         request_json,
         url_identity,
     )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from plugins.common.config import load_yaml_config
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/cmc_global_metrics.yml")["sync_cmc_global_metrics_dag"]
 API_CFG = CONFIG["api"]

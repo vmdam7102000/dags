@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import ccxt.async_support as ccxt
@@ -18,6 +18,8 @@ from plugins.crypto.ohlcv_sync import (
     normalize_ohlcv_page,
     store_ohlcv_with_checkpoint,
 )
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/ccxt_ohlcv_3m.yml")["ccxt_ohlcv_3m"]
 API_CFG = CONFIG["api"]

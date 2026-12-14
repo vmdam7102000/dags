@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import ccxt
@@ -21,6 +21,8 @@ from plugins.crypto.cmc_top30_assets import (
     select_primary_usdt_venue,
 )
 from plugins.crypto.cmc_top30_universe import TOP_N, parse_bool
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -9,6 +9,8 @@ from airflow.operators.python import get_current_context
 
 from plugins.common.config import load_yaml_config
 from plugins.global_stock.sentiment.aggregator import aggregate_daily_sentiment
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

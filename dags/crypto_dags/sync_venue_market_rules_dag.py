@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import ccxt
@@ -20,6 +20,8 @@ from plugins.crypto.venue_market_rules import (
     resolve_market_with_fallback,
     snapshot_upsert_sql,
 )
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/venue_market_rules.yml")[
     "sync_crypto_venue_market_rules_dag"

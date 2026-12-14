@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -23,6 +23,8 @@ from plugins.crypto_news.pipeline import (
     unlock_coin,
     validate_versions,
 )
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/news_sentiment.yml")["crypto_news"]
 

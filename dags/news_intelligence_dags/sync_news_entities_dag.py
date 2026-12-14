@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +11,8 @@ from airflow.timetables.interval import CronDataIntervalTimetable
 
 from plugins.common.config import load_yaml_config
 from plugins.news_intelligence.airflow_bridge import run_news_worker
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
@@ -25,6 +25,8 @@ from plugins.crypto.github_metrics.settings import (
 )
 
 from .transform import _transform_github_metrics, _transform_payload
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

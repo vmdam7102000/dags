@@ -13,12 +13,14 @@ import logging
 import random
 import re
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
 from psycopg2.extras import Json
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 SCHEMA = "raw_crypto_data"

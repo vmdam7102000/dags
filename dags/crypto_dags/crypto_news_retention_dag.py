@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -10,6 +10,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 from plugins.common.config import load_yaml_config
 from plugins.crypto_news.pipeline import apply_retention
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/news_sentiment.yml")["crypto_news"]
 

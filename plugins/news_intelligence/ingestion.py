@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from .entities import (
@@ -14,6 +14,8 @@ from .entities import (
 from .gdelt_discovery import discover_doc_batched, discover_gkg_bulk
 from .marketaux_discovery import discover_marketaux_api
 from .stage_utils import _fetch_all_dicts, _fetch_one_dict, _make_json_wrapper, _wrap_json
+
+UTC = timezone.utc
 
 
 def stage_sync_entities(db, cfg: Mapping[str, Any]) -> dict[str, Any]:

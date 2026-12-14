@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 import requests
@@ -21,6 +21,8 @@ from plugins.global_stock.marketaux.transform import (
     _calculate_fetch_days,
     _prepare_postgres_records,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

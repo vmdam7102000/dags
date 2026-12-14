@@ -5,7 +5,7 @@ import math
 import time
 import urllib.parse
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -19,6 +19,8 @@ from airflow.timetables.interval import CronDataIntervalTimetable
 from plugins.common.config import load_yaml_config
 from plugins.common.database import insert_dynamic_records
 from plugins.common.http import request_json
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

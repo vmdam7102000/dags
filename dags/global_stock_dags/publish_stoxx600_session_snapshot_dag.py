@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -26,6 +26,8 @@ from plugins.stoxx600.trading_calendar import (
     next_master_run_day,
     previous_master_run_day,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

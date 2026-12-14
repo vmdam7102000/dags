@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -17,6 +17,8 @@ from plugins.crypto.ohlcv_aggregate import (
     parse_conf_dt,
     parse_conf_symbols,
 )
+
+UTC = timezone.utc
 
 TIMEFRAME_DEFAULTS = (
     # (timeframe, default_schedule, default_lookback_days, default_batch_days, default_bucket_minutes, timeout_minutes)

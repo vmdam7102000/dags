@@ -11,7 +11,7 @@ import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
@@ -33,6 +33,8 @@ except ImportError:
         retry_delay,
         validate_url,
     )
+
+UTC = timezone.utc
 
 MAX_BYTES = 5 * 1024 * 1024
 _CHALLENGE_MARKERS = (

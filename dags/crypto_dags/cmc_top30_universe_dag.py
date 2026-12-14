@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -26,6 +26,8 @@ from plugins.crypto.cmc_top30_universe_store import (
     missing_snapshot_dates,
     replace_snapshot,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

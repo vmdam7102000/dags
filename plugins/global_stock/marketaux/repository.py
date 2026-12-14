@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
 from psycopg2.extras import Json
 
 from plugins.global_stock.marketaux.settings import API_CFG, DB_CFG
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

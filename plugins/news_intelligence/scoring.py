@@ -5,12 +5,14 @@ from __future__ import annotations
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 
 from .stage_utils import _fetch_all_dicts
+
+UTC = timezone.utc
 
 
 def _select_scoring_candidates(

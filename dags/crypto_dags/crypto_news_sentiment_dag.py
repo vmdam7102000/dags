@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -24,6 +24,8 @@ from plugins.crypto_news.pipeline import (
     unlock_coin,
     validate_versions,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

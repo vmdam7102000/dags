@@ -3,7 +3,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Iterable, Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from airflow.providers.postgres.hooks.postgres import PostgresHook
@@ -12,6 +12,8 @@ from psycopg2.extras import Json
 from plugins.common.config import load_yaml_config
 from plugins.common.http import request_json
 from plugins.crypto.crypto_market_metrics import upsert_daily_market_metric
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

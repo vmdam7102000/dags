@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -18,6 +18,8 @@ from plugins.vn_stock.financial_indicators_non_financial import (
     DB_CFG,
     _fetch_financial_indicators,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

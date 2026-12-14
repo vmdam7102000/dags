@@ -4,9 +4,11 @@ import calendar
 import hashlib
 import json
 from collections.abc import Mapping
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+
+UTC = timezone.utc
 
 TOP_N = 50
 SOURCE_PUBLICATION_DELAY = timedelta(minutes=30)

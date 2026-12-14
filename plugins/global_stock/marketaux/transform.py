@@ -4,10 +4,12 @@ import hashlib
 import re
 import unicodedata
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from plugins.global_stock.marketaux.settings import API_CFG
+
+UTC = timezone.utc
 
 GENERIC_BLOCKLIST = {
     "arthur",

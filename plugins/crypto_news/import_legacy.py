@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from psycopg2.extras import Json
 
 from plugins.crypto_news.pipeline import SCHEMA, normalize_url, sha256
+
+UTC = timezone.utc
 
 
 def _version(model: str | None) -> str:

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -21,6 +21,8 @@ from plugins.sp500_stock.sp500_membership_sync import (
     resolve_pending_mappings,
     sync_membership_history,
 )
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

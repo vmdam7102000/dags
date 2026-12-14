@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from airflow import DAG
@@ -10,6 +10,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 
 from plugins.common.database import insert_dynamic_records
 from plugins.vn_stock.stock_list import API_CFG, DB_CFG, _fetch_exchange
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

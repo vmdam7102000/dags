@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -12,6 +12,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 from plugins.common.batching import chunked
 from plugins.common.database import get_all_stock_codes, insert_dynamic_records
 from plugins.vn_stock.basic_info import API_CFG, CHUNK_SIZE, DB_CFG, _fetch_basic_info
+
+UTC = timezone.utc
 
 LOG = logging.getLogger(__name__)
 

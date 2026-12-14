@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from airflow import DAG
 from airflow.decorators import task
@@ -13,6 +13,8 @@ from airflow.providers.postgres.hooks.postgres import PostgresHook
 from plugins.common.config import load_yaml_config
 from plugins.data_alerts.ccxt import Dataset, MonitorConfig, run_monitor
 from plugins.data_alerts.telegram import TelegramSender
+
+UTC = timezone.utc
 
 CONFIG = load_yaml_config("crypto_configs/ohlcv_alerts.yml")["ohlcv_alerts"]
 INGEST = load_yaml_config("crypto_configs/ccxt_ohlcv_3m.yml")["ccxt_ohlcv_3m"]
