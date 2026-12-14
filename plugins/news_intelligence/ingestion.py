@@ -12,6 +12,7 @@ from .entities import (
     sync_static_domain_entities,
 )
 from .gdelt_discovery import discover_doc_batched, discover_gkg_bulk
+from .marketaux_discovery import discover_marketaux_api
 from .stage_utils import _fetch_all_dicts, _fetch_one_dict, _make_json_wrapper, _wrap_json
 
 
@@ -162,6 +163,17 @@ def stage_discover(db, args: Mapping[str, Any], *, transport=None) -> dict[str, 
             cfg=cfg,
             transport=transport,
         )
+    elif mode == "api":
+        api_key = str(args.get("api_key") or cfg.get("api_key") or "")
+        hits, requests_log = discover_marketaux_api(
+            entities,
+            window_start=run["window_start"],
+            window_end=run["window_end"],
+            cfg=cfg,
+            api_key=api_key,
+            db=db,
+            transport=transport,
+        )
     else:
         raise ValueError(f"Unsupported discovery_mode: {mode!r}")
 
@@ -196,18 +208,37 @@ def stage_discover(db, args: Mapping[str, Any], *, transport=None) -> dict[str, 
 
         linked_pairs = 0
         for hit in hits:
+            fetch_status = str(hit.get("fetch_status") or "pending")
             cur.execute(
                 """
                 INSERT INTO news_intelligence.articles (
                     source_provider, url, normalized_url, domain_host,
-                    title, gdelt_seendate
+                    title, snippet, content_hash, published_at, gdelt_seendate,
+                    fetch_status, fetched_at
                 )
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (normalized_url) DO UPDATE SET
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (source_provider, normalized_url) DO UPDATE SET
                     title = COALESCE(NULLIF(news_intelligence.articles.title, ''), EXCLUDED.title),
+                    snippet = COALESCE(
+                        NULLIF(news_intelligence.articles.snippet, ''), EXCLUDED.snippet
+                    ),
+                    content_hash = COALESCE(
+                        NULLIF(news_intelligence.articles.content_hash, ''), EXCLUDED.content_hash
+                    ),
+                    published_at = COALESCE(
+                        news_intelligence.articles.published_at, EXCLUDED.published_at
+                    ),
                     gdelt_seendate = LEAST(
                         COALESCE(news_intelligence.articles.gdelt_seendate, EXCLUDED.gdelt_seendate),
                         COALESCE(EXCLUDED.gdelt_seendate, news_intelligence.articles.gdelt_seendate)
+                    ),
+                    fetch_status = CASE
+                        WHEN news_intelligence.articles.fetch_status = 'success' THEN 'success'
+                        WHEN EXCLUDED.fetch_status = 'success' THEN 'success'
+                        ELSE news_intelligence.articles.fetch_status
+                    END,
+                    fetched_at = COALESCE(
+                        news_intelligence.articles.fetched_at, EXCLUDED.fetched_at
                     )
                 RETURNING id
                 """,
@@ -216,8 +247,13 @@ def stage_discover(db, args: Mapping[str, Any], *, transport=None) -> dict[str, 
                     hit["url"],
                     hit["normalized_url"],
                     hit["domain_host"],
-                    hit["title"],
-                    hit["gdelt_seendate"],
+                    hit.get("title"),
+                    hit.get("snippet"),
+                    hit.get("content_hash"),
+                    hit.get("published_at"),
+                    hit.get("gdelt_seendate"),
+                    fetch_status,
+                    hit.get("fetched_at"),
                 ),
             )
             article_row = cur.fetchone()

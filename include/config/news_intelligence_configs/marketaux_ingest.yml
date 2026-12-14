@@ -1,0 +1,29 @@
+marketaux_ingest:
+  schedule: "30 14,23 * * 1-5"
+  timezone: "Europe/Paris"
+  postgres_conn_id: "keynum-central-pg"
+  worker_python: "/opt/airflow/gdelt-jev-venv/bin/python"
+  default_domain: "global_stock"
+  default_discovery_mode: "api"
+  default_lookback_hours: 24
+  trigger_chat_dag_id: "evaluate_news_chat_dag"
+  trigger_decisions_dag_id: "evaluate_news_decisions_dag"
+
+  api_key_var: "marketaux_apikey"
+  api_name: "marketaux"
+  news_url: "https://api.marketaux.com/v1/news/all"
+  language: "en"
+  filter_entities: true
+  limit: 50
+  max_pages: 5
+  batch_symbols_size: 10
+  backfill_batch_symbols_size: 5
+  request_limit: 24000
+  min_request_interval_seconds: 2.1
+  rate_limit_cooldown_seconds: 4.0
+  timeout: 30
+  retries: 4
+  backoff: 2.0
+  max_hits_per_entity_per_run: 200
+  snippet_chars: 600
+  user_agent: "NewsIntelligence/1.0"

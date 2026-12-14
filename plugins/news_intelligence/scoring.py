@@ -27,19 +27,28 @@ def _select_scoring_candidates(
     published_end: datetime | None = None,
     max_per_entity_per_day: int | None = None,
     scoring_version: str | None = None,
+    source_provider: str | None = None,
+    allow_snippet_only: bool = False,
 ) -> list[dict[str, Any]]:
-    body_clause = (
-        "AND a.fetch_status = 'success' AND length(COALESCE(a.body, '')) >= %s"
-        if require_body
-        else "AND (a.fetch_status = 'success' OR COALESCE(a.title, '') <> '')"
-    )
+    if require_body and allow_snippet_only:
+        body_clause = (
+            "AND a.fetch_status = 'success' "
+            "AND length(COALESCE(NULLIF(a.body, ''), NULLIF(a.snippet, ''), a.title, '')) >= %s"
+        )
+    elif require_body:
+        body_clause = "AND a.fetch_status = 'success' AND length(COALESCE(a.body, '')) >= %s"
+    else:
+        body_clause = "AND (a.fetch_status = 'success' OR COALESCE(a.title, '') <> '')"
     version_join_clause = "AND s.scoring_version = %s" if scoring_version else ""
     version_exists_clause = "AND s2.scoring_version = %s" if scoring_version else ""
+    source_clause = "AND a.source_provider = %s" if source_provider else ""
 
     params: list[Any] = [model_name]
     if scoring_version:
         params.append(scoring_version)
     params.append(domain)
+    if source_provider:
+        params.append(source_provider)
 
     if published_start is not None and published_end is not None:
         window_clause = (
@@ -103,6 +112,7 @@ def _select_scoring_candidates(
                AND s.status = 'success'
             WHERE e.domain = %s
               AND e.is_active = TRUE
+              {source_clause}
               {window_clause}
               AND s.id IS NULL
               AND NOT EXISTS (
@@ -113,6 +123,7 @@ def _select_scoring_candidates(
                     AND s2.model_name = %s
                     {version_exists_clause}
                     AND s2.status = 'success'
+                    AND a2.source_provider = a.source_provider
                     AND (
                         (
                             COALESCE(a.content_hash, '') <> ''

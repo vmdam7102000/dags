@@ -28,11 +28,31 @@ decisions_scoring:
 
   models:
     gdelt_gemini_decision:
+      source_provider: "gdelt"
       model_name: "google/gemini-decision-1"
       max_workers: 6
       provider: null
       allow_fallbacks: true
     gdelt_jev:
+      source_provider: "gdelt"
+      model_name: "typesafe/jev-1.14"
+      max_workers: 4
+      provider: "typesafe"
+      allow_fallbacks: false
+    marketaux_gemini_decision:
+      source_provider: "marketaux"
+      input_mode: "snippet"
+      allow_snippet_only: true
+      min_content_chars: 40
+      model_name: "google/gemini-decision-1"
+      max_workers: 6
+      provider: null
+      allow_fallbacks: true
+    marketaux_jev:
+      source_provider: "marketaux"
+      input_mode: "snippet"
+      allow_snippet_only: true
+      min_content_chars: 40
       model_name: "typesafe/jev-1.14"
       max_workers: 4
       provider: "typesafe"

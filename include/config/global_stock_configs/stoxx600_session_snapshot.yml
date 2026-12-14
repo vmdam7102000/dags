@@ -13,6 +13,7 @@ stoxx600_session_snapshot:
         gpt: "openai/gpt-5-nano"
 
     news_intelligence:
+      enabled: true
       news_source: "gdelt"
       domain: "global_stock"
       default_models:
@@ -20,6 +21,16 @@ stoxx600_session_snapshot:
         gdelt_gpt: "openai/gpt-5-nano"
         gdelt_gemini_decision: "google/gemini-decision-1"
         gdelt_jev: "typesafe/jev-1.14"
+
+    news_intelligence_marketaux:
+      enabled: true
+      news_source: "marketaux"
+      domain: "global_stock"
+      default_models:
+        marketaux_gemini: "google/gemini-3.1-flash-lite"
+        marketaux_gpt: "openai/gpt-5-nano"
+        marketaux_gemini_decision: "google/gemini-decision-1"
+        marketaux_jev: "typesafe/jev-1.14"
 
   db:
     postgres_conn_id: "keynum-central-pg"

@@ -242,6 +242,10 @@ MODEL_FAMILY_PREFIXES = {
     "gdelt_gemini": ("google/gemini-2.", "google/gemini-3."),
     "gdelt_gemini_decision": ("google/gemini-decision-",),
     "gdelt_jev": ("typesafe/jev-",),
+    "marketaux_gpt": ("openai/gpt-",),
+    "marketaux_gemini": ("google/gemini-2.", "google/gemini-3."),
+    "marketaux_gemini_decision": ("google/gemini-decision-",),
+    "marketaux_jev": ("typesafe/jev-",),
     "gemini_decision": ("google/gemini-decision-",),
     "jev": ("typesafe/jev-",),
 }
@@ -446,6 +450,7 @@ def build_from_airflow(
                             WHERE sc.article_id = ae.article_id
                               AND sc.entity_id = ae.entity_id
                               AND sc.model_name = %s
+                              AND sc.model_key = %s
                               AND sc.status = 'success'
                             ORDER BY sc.evaluated_at DESC, sc.id DESC
                             LIMIT 1
@@ -458,7 +463,7 @@ def build_from_airflow(
                           AND {pub_expr} < %s
                           AND {pub_expr} >= %s
                         ORDER BY e.canonical_code, {pub_expr}, a.id""",
-                    (m, domain, sorted(universe), news_source, cutoff, fetch_start_utc),
+                    (m, model_key, domain, sorted(universe), news_source, cutoff, fetch_start_utc),
                 )
             else:
                 active_cur.execute(
@@ -474,6 +479,7 @@ def build_from_airflow(
                             WHERE sc.article_id = ae.article_id
                               AND sc.entity_id = ae.entity_id
                               AND sc.model_name = %s
+                              AND sc.model_key = %s
                               AND sc.status = 'success'
                             ORDER BY sc.evaluated_at DESC, sc.id DESC
                             LIMIT 1
@@ -488,7 +494,16 @@ def build_from_airflow(
                           AND a.fetched_at < %s
                           AND a.fetched_at >= %s
                         ORDER BY e.canonical_code, a.fetched_at, a.id""",
-                    (m, domain, sorted(universe), news_source, cutoff, cutoff, fetch_start_utc),
+                    (
+                        m,
+                        model_key,
+                        domain,
+                        sorted(universe),
+                        news_source,
+                        cutoff,
+                        cutoff,
+                        fetch_start_utc,
+                    ),
                 )
             raw_rows = active_cur.fetchall()
             rows = []

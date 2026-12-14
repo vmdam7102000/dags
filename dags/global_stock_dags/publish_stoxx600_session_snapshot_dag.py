@@ -37,8 +37,17 @@ BACKENDS_CFG = CONFIG["backends"]
 SCHEDULE_TZ = CONFIG.get("timezone", "Europe/Paris")
 
 
-def _model_key_from_name(model_name: str, source_backend: str) -> str:
-    prefix = "gdelt_" if source_backend == "news_intelligence" else ""
+def _model_key_from_name(
+    model_name: str, source_backend: str, news_source: str | None = None
+) -> str:
+    if source_backend == "news_intelligence_marketaux" or (
+        source_backend == "news_intelligence" and news_source == "marketaux"
+    ):
+        prefix = "marketaux_"
+    elif source_backend == "news_intelligence":
+        prefix = "gdelt_"
+    else:
+        prefix = ""
     if model_name.startswith("google/gemini-decision-"):
         return f"{prefix}gemini_decision"
     if model_name.startswith("google/gemini-"):
@@ -128,20 +137,29 @@ def _resolve_session_dates(
 
 
 def _resolve_backends(conf: Mapping[str, Any]) -> list[str]:
+    """Resolve the requested snapshot backend keys from dag_run.conf or YAML defaults."""
     requested = (
         str(
             conf.get("source_backend")
-            or CONFIG.get("default_source_backend", "raw_global_stock_data")
+            or CONFIG.get("default_source_backend", "news_intelligence")
         )
         .strip()
         .lower()
     )
-    if requested == "all":
-        return ["raw_global_stock_data", "news_intelligence"]
-    if requested in {"marketaux", "raw_global_stock_data"}:
-        return ["raw_global_stock_data"]
-    if requested in {"gdelt", "news_intelligence"}:
+    if requested in {"all", "news_intelligence"}:
+        selected = ["news_intelligence"]
+        mkt_cfg = BACKENDS_CFG.get("news_intelligence_marketaux") or {}
+        if mkt_cfg.get("enabled", True):
+            selected.append("news_intelligence_marketaux")
+        if requested == "all" and conf.get("include_legacy"):
+            selected.append("raw_global_stock_data")
+        return selected
+    if requested in {"gdelt", "news_intelligence_gdelt"}:
         return ["news_intelligence"]
+    if requested in {"marketaux", "news_intelligence_marketaux"}:
+        return ["news_intelligence_marketaux"]
+    if requested in {"raw_global_stock_data", "legacy_marketaux"}:
+        return ["raw_global_stock_data"]
     raise ValueError(f"Unsupported source_backend: {requested!r}")
 
 
@@ -150,14 +168,15 @@ def _resolve_models_for_backend(
     conf: Mapping[str, Any],
 ) -> list[tuple[str, str]]:
     """Resolve [(model_key, model_name)] for one source backend."""
+    backend_cfg = BACKENDS_CFG[source_backend]
+    news_source = str(backend_cfg.get("news_source") or "")
     req_key = conf.get("model_key")
     req_name = conf.get("model_name")
     if req_key and req_name:
         return [(str(req_key), str(req_name))]
     if req_name:
-        return [(_model_key_from_name(str(req_name), source_backend), str(req_name))]
+        return [(_model_key_from_name(str(req_name), source_backend, news_source), str(req_name))]
 
-    backend_cfg = BACKENDS_CFG[source_backend]
     default_map = dict(backend_cfg.get("default_models") or {})
 
     if source_backend == "raw_global_stock_data":
@@ -165,7 +184,7 @@ def _resolve_models_for_backend(
         configured = Variable.get(models_var, default_var="", deserialize_json=False)
         if configured:
             var_pairs = [
-                (_model_key_from_name(m.strip(), source_backend), m.strip())
+                (_model_key_from_name(m.strip(), source_backend, news_source), m.strip())
                 for m in configured.split(",")
                 if m.strip()
             ]
@@ -183,6 +202,143 @@ def _resolve_models_for_backend(
     return pairs
 
 
+def _publish_backend_snapshots(
+    backend_key: str,
+    *,
+    context: Mapping[str, Any],
+    conf: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Publish immutable snapshots for one news source inside its own DB transaction."""
+    profile = _resolve_profile(conf, context)
+    signal_date, trade_date = _resolve_session_dates(profile, conf, context)
+    if (
+        not conf.get("trade_date")
+        and not conf.get("signal_date")
+        and not is_master_run_day(date.fromisoformat(trade_date))
+    ):
+        LOG.info(
+            "Skipping STOXX600 %s snapshot publish on non-trading holiday trade_date=%s (profile=%s)",
+            backend_key,
+            trade_date,
+            profile,
+        )
+        return {
+            "backend": backend_key,
+            "profile": profile,
+            "signal_date": signal_date,
+            "trade_date": trade_date,
+            "status": "skipped_holiday",
+            "published": [],
+        }
+
+    selected_backends = _resolve_backends(conf)
+    if backend_key not in selected_backends:
+        LOG.info(
+            "Skipping STOXX600 backend=%s (selected_backends=%s)",
+            backend_key,
+            selected_backends,
+        )
+        return {
+            "backend": backend_key,
+            "profile": profile,
+            "signal_date": signal_date,
+            "trade_date": trade_date,
+            "status": "skipped",
+            "published": [],
+        }
+
+    backend_cfg = BACKENDS_CFG[backend_key]
+    collection_run_id = conf.get("collection_run_id") or None
+    backfill_mode = bool(conf.get("backfill_mode", False))
+    bucket_by_published = bool(conf.get("bucket_by_published", backfill_mode))
+    allow_seendate = bool(
+        conf.get("allow_seendate_fallback", CONFIG.get("allow_seendate_fallback", True))
+    )
+    is_news_intel = backend_key.startswith("news_intelligence")
+
+    hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
+    conn = hook.get_conn()
+    published: list[dict[str, Any]] = []
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute("SET TIME ZONE 'UTC'")
+            cursor.execute(f"SELECT ticker, id FROM {DB_CFG['company_table']}")
+            companies = dict(cursor.fetchall())
+
+            model_pairs = _resolve_models_for_backend(backend_key, conf)
+            for model_key, model_name in model_pairs:
+                if is_news_intel:
+                    evidence = load_news_intelligence_evidence(
+                        cursor,
+                        profile=profile,
+                        model_key=model_key,
+                        model_name=model_name,
+                        signal_date=signal_date,
+                        trade_date=trade_date,
+                        collection_run_id=collection_run_id,
+                        domain=str(backend_cfg.get("domain", "global_stock")),
+                        source_provider=str(backend_cfg.get("news_source", "gdelt")),
+                        ingestion_runs_table=DB_CFG["ingestion_runs_table"],
+                        backfill_mode=backfill_mode,
+                    )
+                else:
+                    evidence = load_collection_evidence(
+                        cursor,
+                        profile=profile,
+                        model_key=model_key,
+                        model_name=model_name,
+                        signal_date=signal_date,
+                        trade_date=trade_date,
+                        collection_run_id=collection_run_id,
+                        collection_runs_table=DB_CFG["collection_runs_table"],
+                    )
+                eval_cutoff_override = (
+                    datetime.now(UTC) + timedelta(seconds=1) if backfill_mode else None
+                )
+                payload = build_from_airflow(
+                    evidence,
+                    cur=cursor,
+                    eval_cutoff_override=eval_cutoff_override,
+                    bucket_by_published=bucket_by_published,
+                    allow_seendate_fallback=allow_seendate,
+                    allow_unevaluated_backfill=backfill_mode,
+                )
+                publish(cursor, payload, companies)
+                published.append(
+                    {
+                        "source_backend": backend_key,
+                        "news_source": evidence.get("news_source"),
+                        "profile": payload["profile"],
+                        "model_key": payload["model_key"],
+                        "model_name": payload["model_name"],
+                        "signal_date": payload["signal_date"],
+                        "trade_date": payload["trade_date"],
+                        "collection_run_id": evidence["collection_run_id"],
+                        "scored_tickers": len(payload["scores"]),
+                        "top_news_count": len(payload["top_news"]),
+                        "top_score_count": len(payload["top_score"]),
+                    }
+                )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+    summary = {
+        "backend": backend_key,
+        "news_source": backend_cfg.get("news_source"),
+        "profile": profile,
+        "signal_date": signal_date,
+        "trade_date": trade_date,
+        "published_count": len(published),
+        "sessions": published,
+    }
+    LOG.info("Published STOXX600 %s session snapshots: %s", backend_key, summary)
+    return summary
+
+
 SCHEDULE_EXPR = CONFIG.get("schedule")
 SCHEDULE = CronDataIntervalTimetable(SCHEDULE_EXPR, timezone=SCHEDULE_TZ) if SCHEDULE_EXPR else None
 
@@ -190,7 +346,7 @@ SCHEDULE = CronDataIntervalTimetable(SCHEDULE_EXPR, timezone=SCHEDULE_TZ) if SCH
 with DAG(
     dag_id="publish_stoxx600_session_snapshot_dag",
     description=(
-        "Verify pre-cutoff STOXX600 coverage from DB (GDELT news_intelligence and/or Marketaux) "
+        "Verify pre-cutoff STOXX600 coverage from DB in isolated GDELT and Marketaux tasks "
         "and publish immutable session snapshots into stoxx600_strategy"
     ),
     default_args={
@@ -208,109 +364,24 @@ with DAG(
 ) as dag:
 
     @task
-    def publish_session_snapshot() -> dict[str, Any]:
+    def publish_gdelt_snapshots() -> dict[str, Any]:
         context = get_current_context()
         dag_run = context["dag_run"]
         conf = (dag_run.conf or {}) if dag_run else {}
-        profile = _resolve_profile(conf, context)
-        signal_date, trade_date = _resolve_session_dates(profile, conf, context)
-        if (
-            not conf.get("trade_date")
-            and not conf.get("signal_date")
-            and not is_master_run_day(date.fromisoformat(trade_date))
-        ):
-            LOG.info(
-                "Skipping STOXX600 snapshot publish on non-trading holiday trade_date=%s (profile=%s)",
-                trade_date,
-                profile,
-            )
-            return {
-                "profile": profile,
-                "signal_date": signal_date,
-                "trade_date": trade_date,
-                "status": "skipped_holiday",
-                "published": [],
-            }
-        collection_run_id = conf.get("collection_run_id") or None
-        backends = _resolve_backends(conf)
-        allow_seendate = bool(
-            conf.get("allow_seendate_fallback", CONFIG.get("allow_seendate_fallback", True))
+        return _publish_backend_snapshots("news_intelligence", context=context, conf=conf)
+
+    @task
+    def publish_marketaux_snapshots() -> dict[str, Any]:
+        context = get_current_context()
+        dag_run = context["dag_run"]
+        conf = (dag_run.conf or {}) if dag_run else {}
+        requested = str(conf.get("source_backend") or "").strip().lower()
+        backend_key = (
+            "raw_global_stock_data"
+            if requested in {"raw_global_stock_data", "legacy_marketaux"}
+            else "news_intelligence_marketaux"
         )
+        return _publish_backend_snapshots(backend_key, context=context, conf=conf)
 
-        hook = PostgresHook(postgres_conn_id=DB_CFG["postgres_conn_id"])
-        conn = hook.get_conn()
-        published: list[dict[str, Any]] = []
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("SET TIME ZONE 'UTC'")
-                cursor.execute(f"SELECT ticker, id FROM {DB_CFG['company_table']}")
-                companies = dict(cursor.fetchall())
-
-                for source_backend in backends:
-                    backend_cfg = BACKENDS_CFG[source_backend]
-                    model_pairs = _resolve_models_for_backend(source_backend, conf)
-                    for model_key, model_name in model_pairs:
-                        if source_backend == "news_intelligence":
-                            evidence = load_news_intelligence_evidence(
-                                cursor,
-                                profile=profile,
-                                model_key=model_key,
-                                model_name=model_name,
-                                signal_date=signal_date,
-                                trade_date=trade_date,
-                                collection_run_id=collection_run_id,
-                                domain=str(backend_cfg.get("domain", "global_stock")),
-                                source_provider=str(backend_cfg.get("news_source", "gdelt")),
-                                ingestion_runs_table=DB_CFG["ingestion_runs_table"],
-                            )
-                        else:
-                            evidence = load_collection_evidence(
-                                cursor,
-                                profile=profile,
-                                model_key=model_key,
-                                model_name=model_name,
-                                signal_date=signal_date,
-                                trade_date=trade_date,
-                                collection_run_id=collection_run_id,
-                                collection_runs_table=DB_CFG["collection_runs_table"],
-                            )
-                        payload = build_from_airflow(
-                            evidence,
-                            cur=cursor,
-                            allow_seendate_fallback=allow_seendate,
-                        )
-                        publish(cursor, payload, companies)
-                        published.append(
-                            {
-                                "source_backend": source_backend,
-                                "news_source": evidence.get("news_source"),
-                                "profile": payload["profile"],
-                                "model_key": payload["model_key"],
-                                "model_name": payload["model_name"],
-                                "signal_date": payload["signal_date"],
-                                "trade_date": payload["trade_date"],
-                                "collection_run_id": evidence["collection_run_id"],
-                                "scored_tickers": len(payload["scores"]),
-                                "top_news_count": len(payload["top_news"]),
-                                "top_score_count": len(payload["top_score"]),
-                            }
-                        )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-        summary = {
-            "profile": profile,
-            "signal_date": signal_date,
-            "trade_date": trade_date,
-            "backends": backends,
-            "published_count": len(published),
-            "sessions": published,
-        }
-        LOG.info("Published STOXX600 session snapshots: %s", summary)
-        return summary
-
-    publish_session_snapshot()
+    publish_gdelt_snapshots()
+    publish_marketaux_snapshots()

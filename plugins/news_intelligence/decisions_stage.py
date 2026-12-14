@@ -43,6 +43,17 @@ def stage_score_decisions(db, args: Mapping[str, Any], *, transport=None) -> dic
     scoring_version = dec_cfg["scoring_version"]
     input_mode = dec_cfg["input_mode"]
     eval_cfg = cfg.get("evaluation") or {}
+    source_provider = args.get("source_provider") or model_cfg.get("source_provider") or None
+    allow_snippet_only = bool(
+        model_cfg.get(
+            "allow_snippet_only",
+            eval_cfg.get("allow_snippet_only", source_provider == "marketaux"),
+        )
+    )
+    default_min_chars = 40 if allow_snippet_only else (200 if input_mode == "snippet" else 300)
+    min_content_chars = int(
+        model_cfg.get("min_content_chars", eval_cfg.get("min_content_chars", default_min_chars))
+    )
 
     published_start = _parse_optional_utc(args.get("published_start"))
     published_end = _parse_optional_utc(args.get("published_end"))
@@ -55,14 +66,14 @@ def stage_score_decisions(db, args: Mapping[str, Any], *, transport=None) -> dic
         lookback_hours=int(eval_cfg.get("lookback_hours", 48)),
         max_per_entity=int(eval_cfg.get("max_articles_per_entity_per_run", 20)),
         require_body=True,
-        min_content_chars=int(
-            eval_cfg.get("min_content_chars", 200 if input_mode == "snippet" else 300)
-        ),
+        min_content_chars=min_content_chars,
         codes=codes,
         published_start=published_start,
         published_end=published_end,
         max_per_entity_per_day=int(max_per_day) if max_per_day is not None else None,
         scoring_version=scoring_version if score_by_version else None,
+        source_provider=str(source_provider) if source_provider else None,
+        allow_snippet_only=allow_snippet_only,
     )
     if not candidates:
         return {
