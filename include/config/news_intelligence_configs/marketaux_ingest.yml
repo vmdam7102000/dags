@@ -18,6 +18,12 @@ marketaux_ingest:
   max_pages: 5
   batch_symbols_size: 10
   backfill_batch_symbols_size: 5
+  enable_search_pass: true
+  search_batch_entities: 6
+  backfill_search_batch_entities: 4
+  search_max_pages: 5
+  search_max_query_chars: 240
+  search_max_terms_per_entity: 2
   request_limit: 24000
   min_request_interval_seconds: 2.1
   rate_limit_cooldown_seconds: 4.0

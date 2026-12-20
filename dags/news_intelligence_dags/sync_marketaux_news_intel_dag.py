@@ -134,6 +134,12 @@ with DAG(
         for key in (
             "batch_symbols_size",
             "backfill_batch_symbols_size",
+            "enable_search_pass",
+            "search_batch_entities",
+            "backfill_search_batch_entities",
+            "search_max_pages",
+            "search_max_query_chars",
+            "search_max_terms_per_entity",
             "max_pages",
             "min_request_interval_seconds",
             "request_limit",
