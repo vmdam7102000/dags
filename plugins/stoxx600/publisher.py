@@ -6,7 +6,7 @@ from backfill/reconciliation tools.
 """
 
 import json
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from hashlib import sha256
 from zoneinfo import ZoneInfo
 
@@ -468,6 +468,14 @@ def build_from_airflow(
                     (m, model_key, domain, sorted(universe), news_source, cutoff, fetch_start_utc),
                 )
             else:
+                signal_start_utc = datetime.combine(signal, time(0), PARIS).astimezone(UTC)
+                prev_master_start_utc = datetime.combine(
+                    previous_master_run_day(signal, include_current=False).date(),
+                    time(0),
+                    PARIS,
+                ).astimezone(UTC)
+                pub_floor_utc = min(prev_master_start_utc, signal_start_utc - timedelta(days=3))
+                coverage["publication_floor_utc"] = pub_floor_utc.isoformat()
                 active_cur.execute(
                     f"""SELECT e.canonical_code, a.id, a.published_at, a.gdelt_seendate,
                                a.fetched_at, s.id, s.is_relevant, s.score_100,
@@ -492,6 +500,7 @@ def build_from_airflow(
                           AND a.fetch_status = 'success'
                           AND {pub_expr} IS NOT NULL
                           AND {pub_expr} < %s
+                          AND {pub_expr} >= %s
                           AND a.fetched_at IS NOT NULL
                           AND a.fetched_at < %s
                           AND a.fetched_at >= %s
@@ -503,6 +512,7 @@ def build_from_airflow(
                         sorted(universe),
                         news_source,
                         cutoff,
+                        pub_floor_utc,
                         cutoff,
                         fetch_start_utc,
                     ),
@@ -577,6 +587,9 @@ def build_from_airflow(
             cm.__exit__(None, None, None)
 
     articles = {}
+    in_bucket_rows = 0
+    evaluated_rows = 0
+    unevaluated_skipped = 0
     for (
         ticker,
         article,
@@ -611,8 +624,12 @@ def build_from_airflow(
             relevant_day = conservative_signal_day(basis_ts, ck)
         if pd.isna(relevant_day) or relevant_day.date() != signal:
             continue
+        in_bucket_rows += 1
         if evaluation is None:
-            if allow_unevaluated_backfill and evidence.get("backfill_mode"):
+            if source_backend == "news_intelligence" or (
+                allow_unevaluated_backfill and evidence.get("backfill_mode")
+            ):
+                unevaluated_skipped += 1
                 continue
             raise ValueError(f"Missing {m} evaluation for article {article}")
         evaluated_utc = parse_utc_timestamp(evaluated)
@@ -621,6 +638,7 @@ def build_from_airflow(
                 f"Post-cutoff {m} evaluation for article {article}: "
                 f"evaluated_at={evaluated_utc.isoformat() if evaluated_utc else None} >= cutoff={eval_cutoff.isoformat()}"
             )
+        evaluated_rows += 1
         if relevant and raw_score is not None:
             entry = dict(
                 id=article,
@@ -635,6 +653,19 @@ def build_from_airflow(
                 entry["publication_time_source"] = pub_source
                 entry["source_provider"] = news_source
             articles.setdefault(ticker, []).append(entry)
+
+    if source_backend == "news_intelligence":
+        if (
+            in_bucket_rows > 0
+            and evaluated_rows == 0
+            and not (allow_unevaluated_backfill and evidence.get("backfill_mode"))
+        ):
+            raise ValueError(
+                f"Missing {m} evaluations for all {in_bucket_rows} in-bucket articles on {signal}"
+            )
+        coverage["in_bucket_rows"] = in_bucket_rows
+        coverage["evaluated_rows"] = evaluated_rows
+        coverage["unevaluated_skipped_rows"] = unevaluated_skipped
 
     scores = {
         ticker: [
