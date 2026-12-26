@@ -21,6 +21,7 @@ stoxx600_session_snapshot:
         gdelt_gpt: "openai/gpt-5-nano"
         gdelt_gemini_decision: "google/gemini-decision-1"
         gdelt_jev: "typesafe/jev-1.14"
+        gdelt_luna_decision: "openai/gpt-6-luna-decisions"
 
     news_intelligence_marketaux:
       enabled: true
@@ -31,6 +32,7 @@ stoxx600_session_snapshot:
         marketaux_gpt: "openai/gpt-5-nano"
         marketaux_gemini_decision: "google/gemini-decision-1"
         marketaux_jev: "typesafe/jev-1.14"
+        marketaux_luna_decision: "openai/gpt-6-luna-decisions"
 
   db:
     postgres_conn_id: "keynum-central-pg"

@@ -70,7 +70,7 @@ with DAG(
     dag_id="evaluate_news_decisions_dag",
     description=(
         "Score news_intelligence articles via OpenRouter Decisions API "
-        "(snippet/full-text; google/gemini-decision-1 & typesafe/jev-1.14)"
+        "(snippet/full-text; google/gemini-decision-1, typesafe/jev-1.14 & openai/gpt-6-luna-decisions)"
     ),
     default_args={
         "owner": "news-pipeline",
@@ -95,6 +95,10 @@ with DAG(
         return _run_decisions_model("gdelt_jev")
 
     @task
+    def score_gdelt_luna_decision() -> dict[str, Any]:
+        return _run_decisions_model("gdelt_luna_decision")
+
+    @task
     def score_marketaux_gemini_decision() -> dict[str, Any]:
         return _run_decisions_model("marketaux_gemini_decision")
 
@@ -102,7 +106,13 @@ with DAG(
     def score_marketaux_jev() -> dict[str, Any]:
         return _run_decisions_model("marketaux_jev")
 
+    @task
+    def score_marketaux_luna_decision() -> dict[str, Any]:
+        return _run_decisions_model("marketaux_luna_decision")
+
     score_gdelt_gemini_decision()
     score_gdelt_jev()
+    score_gdelt_luna_decision()
     score_marketaux_gemini_decision()
     score_marketaux_jev()
+    score_marketaux_luna_decision()

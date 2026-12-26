@@ -54,6 +54,8 @@ def _model_key_from_name(
         return f"{prefix}gemini_decision"
     if model_name.startswith("google/gemini-"):
         return f"{prefix}gemini"
+    if model_name.startswith("openai/gpt-6-luna-decision"):
+        return f"{prefix}luna_decision"
     if model_name.startswith("openai/gpt-"):
         return f"{prefix}gpt"
     if model_name.startswith("typesafe/jev-"):

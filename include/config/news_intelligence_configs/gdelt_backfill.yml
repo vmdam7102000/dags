@@ -10,6 +10,7 @@ gdelt_backfill:
     - "gdelt_gpt"
     - "gdelt_gemini_decision"
     - "gdelt_jev"
+    - "gdelt_luna_decision"
   default_profiles:
     - "conservative"
     - "aggressive"

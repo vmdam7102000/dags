@@ -244,12 +244,15 @@ MODEL_FAMILY_PREFIXES = {
     "gdelt_gemini": ("google/gemini-2.", "google/gemini-3."),
     "gdelt_gemini_decision": ("google/gemini-decision-",),
     "gdelt_jev": ("typesafe/jev-",),
+    "gdelt_luna_decision": ("openai/gpt-6-luna-decision",),
     "marketaux_gpt": ("openai/gpt-",),
     "marketaux_gemini": ("google/gemini-2.", "google/gemini-3."),
     "marketaux_gemini_decision": ("google/gemini-decision-",),
     "marketaux_jev": ("typesafe/jev-",),
+    "marketaux_luna_decision": ("openai/gpt-6-luna-decision",),
     "gemini_decision": ("google/gemini-decision-",),
     "jev": ("typesafe/jev-",),
+    "luna_decision": ("openai/gpt-6-luna-decision",),
 }
 
 
@@ -257,8 +260,13 @@ def validate_model_family(model_key: str, model_name: str) -> None:
     prefixes = MODEL_FAMILY_PREFIXES.get(model_key)
     if prefixes is None:
         raise ValueError(f"Unsupported model_key: {model_key!r}")
-    if not any(str(model_name).startswith(p) for p in prefixes):
+    name = str(model_name)
+    if not any(name.startswith(p) for p in prefixes):
         raise ValueError(f"Model family {model_name!r} does not match model_key {model_key!r}")
+    if model_key in {"gpt", "gdelt_gpt", "marketaux_gpt"} and "decision" in name.lower():
+        raise ValueError(
+            f"Decisions model {model_name!r} cannot be mapped to chat model_key {model_key!r}"
+        )
 
 
 def load_news_intelligence_evidence(

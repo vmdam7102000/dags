@@ -172,7 +172,7 @@ with DAG(
     dag_id="backfill_gdelt_news_dag",
     description=(
         "Resumable day-by-day GDELT GKG bulk backfill (~150 days), full-text fetch, "
-        "4-model OpenRouter scoring, and historical stoxx600_strategy snapshot publishing"
+        "5-model OpenRouter scoring, and historical stoxx600_strategy snapshot publishing"
     ),
     default_args={
         "owner": "news-pipeline",
@@ -374,14 +374,19 @@ with DAG(
         return _run_backfill_decisions_model(meta, "gdelt_jev")
 
     @task
+    def score_gdelt_luna_decision(meta: dict[str, Any]) -> dict[str, Any]:
+        return _run_backfill_decisions_model(meta, "gdelt_luna_decision")
+
+    @task
     def publish_historical_snapshots(
         meta: dict[str, Any],
         gemini_res: dict[str, Any],
         gpt_res: dict[str, Any],
         gemini_decision_res: dict[str, Any],
         jev_res: dict[str, Any],
+        luna_decision_res: dict[str, Any],
     ) -> dict[str, Any]:
-        del gemini_res, gpt_res, gemini_decision_res, jev_res
+        del gemini_res, gpt_res, gemini_decision_res, jev_res, luna_decision_res
         if not meta.get("publish_snapshots") or meta["domain"] != "global_stock":
             return {"published": 0, "skipped": 0}
 
@@ -477,4 +482,7 @@ with DAG(
     gpt_task = score_gdelt_gpt(meta_task)
     gemini_dec_task = score_gdelt_gemini_decision(meta_task)
     jev_task = score_gdelt_jev(meta_task)
-    publish_historical_snapshots(meta_task, gemini_task, gpt_task, gemini_dec_task, jev_task)
+    luna_dec_task = score_gdelt_luna_decision(meta_task)
+    publish_historical_snapshots(
+        meta_task, gemini_task, gpt_task, gemini_dec_task, jev_task, luna_dec_task
+    )
