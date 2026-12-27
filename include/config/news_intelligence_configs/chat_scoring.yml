@@ -29,6 +29,7 @@ chat_scoring:
       model_name: "google/gemini-3.1-flash-lite"
       max_workers: 8
       extra_body:
+        max_tokens: 2048
         reasoning:
           enabled: false
         include_reasoning: false
@@ -37,6 +38,7 @@ chat_scoring:
       model_name: "openai/gpt-5-nano"
       max_workers: 8
       extra_body:
+        max_tokens: 2048
         reasoning:
           effort: "minimal"
         include_reasoning: false
@@ -47,6 +49,7 @@ chat_scoring:
       model_name: "google/gemini-3.1-flash-lite"
       max_workers: 8
       extra_body:
+        max_tokens: 2048
         reasoning:
           enabled: false
         include_reasoning: false
@@ -57,6 +60,7 @@ chat_scoring:
       model_name: "openai/gpt-5-nano"
       max_workers: 8
       extra_body:
+        max_tokens: 2048
         reasoning:
           effort: "minimal"
         include_reasoning: false
